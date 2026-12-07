@@ -48,7 +48,7 @@ async def _create_pool(
     derived from `settings`.
     """
     pool_kwargs = pool_kwargs or {}
-    
+
     kwargs: dict[str, Any] = {
         "min_size": settings.db_min_conn_size,
         "max_size": settings.db_max_conn_size,

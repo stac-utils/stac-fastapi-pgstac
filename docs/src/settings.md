@@ -36,7 +36,7 @@ To enable it, set `ENABLE_METRICS=TRUE/YES/1`. If enabled without the extra inst
 ### Database config
 
 - `PGUSER`: postgres username
-- `PGPASSWORD`: postgres password. Optional, see [Password callable](#password-callable-eg-aws-rds-iam-auth)
+- `PGPASSWORD`: postgres password
 - `PGHOST`: hostname for the connection
 - `PGPORT`: database port
 - `PGDATABASE`: database name
@@ -51,7 +51,7 @@ To enable it, set `ENABLE_METRICS=TRUE/YES/1`. If enabled without the extra inst
 
 `connect_to_db` accepts `pool_kwargs` (and `write_pool_kwargs` for the write pool, defaulting to `pool_kwargs`), extra keyword arguments passed to [`asyncpg.create_pool`](https://magicstack.github.io/asyncpg/current/api/index.html#asyncpg.pool.create_pool) that override the defaults derived from the settings. asyncpg accepts a (sync or async) callable as `password` and calls it for each new connection, which suits short-lived credentials such as [AWS RDS IAM auth tokens](https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/UsingWithRDS.IAMDBAuth.html) (valid for 15 minutes).
 
-Leave `PGPASSWORD` unset and pass the callable from a custom `lifespan`:
+`PGPASSWORD` is still required by `PostgresSettings`, so set it to a placeholder (e.g. `PGPASSWORD=unused`): asyncpg uses the `password` argument over the one in the connection string. Then pass the callable from a custom `lifespan`:
 
 ```python
 from contextlib import asynccontextmanager

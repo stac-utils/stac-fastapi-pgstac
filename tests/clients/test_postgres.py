@@ -591,24 +591,25 @@ async def test_db_setup_fails_without_env_vars(api_client):
         pytest.raises(ValidationError)
 
 
-def _settings_without_password(database, monkeypatch) -> PostgresSettings:
-    monkeypatch.delenv("PGPASSWORD", raising=False)
+def _settings_with_placeholder_password(database) -> PostgresSettings:
+    """Settings whose `PGPASSWORD` is a wrong placeholder, so connecting only
+    succeeds if the `password` in `pool_kwargs` takes precedence."""
     settings = PostgresSettings(
         pguser=database.user,
+        pgpassword="placeholder",
         pghost=database.host,
         pgport=database.port,
         pgdatabase=database.dbname,
         _env_file=None,
     )
-    assert settings.pgpassword is None
     assert database.password not in settings.connection_string
     return settings
 
 
-async def test_db_setup_with_password_callable(database, monkeypatch):
+async def test_db_setup_with_password_callable(database):
     """Test that a `password` callable in `pool_kwargs` is used for each new
     connection of both pools (e.g. AWS RDS IAM auth tokens)."""
-    settings = _settings_without_password(database, monkeypatch)
+    settings = _settings_with_placeholder_password(database)
     calls = 0
 
     async def get_password() -> str:
@@ -633,9 +634,9 @@ async def test_db_setup_with_password_callable(database, monkeypatch):
         await close_db_connection(app)
 
 
-async def test_db_setup_with_write_pool_kwargs(database, monkeypatch):
+async def test_db_setup_with_write_pool_kwargs(database):
     """Test that `write_pool_kwargs` overrides `pool_kwargs` for the write pool."""
-    settings = _settings_without_password(database, monkeypatch)
+    settings = _settings_with_placeholder_password(database)
     calls = {"r": 0, "w": 0}
 
     def password_for(pool: Literal["r", "w"]) -> Callable[[], str]:
