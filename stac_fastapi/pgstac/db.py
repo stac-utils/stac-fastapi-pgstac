@@ -47,6 +47,8 @@ async def _create_pool(
     `pool_kwargs` are passed to `asyncpg.create_pool` and override the defaults
     derived from `settings`.
     """
+    pool_kwargs = pool_kwargs or {}
+    
     kwargs: dict[str, Any] = {
         "min_size": settings.db_min_conn_size,
         "max_size": settings.db_max_conn_size,
@@ -54,7 +56,7 @@ async def _create_pool(
         "max_inactive_connection_lifetime": settings.db_max_inactive_conn_lifetime,
         "init": con_init,
         "server_settings": settings.server_settings.model_dump(),
-        **(pool_kwargs or {}),
+        **pool_kwargs,
     }
     return await asyncpg.create_pool(settings.connection_string, **kwargs)
 
