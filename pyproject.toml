@@ -33,7 +33,6 @@ classifiers = [
 dynamic = ["version"]
 dependencies = [
     "attrs",
-    "orjson",
     "pydantic>=2.4,<3.0",
     "pydantic-settings>=2.7,<3.0",
     "stac-fastapi-api>=7.0,<8.0",
