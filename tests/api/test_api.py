@@ -1,9 +1,9 @@
+import json
 import os
 from datetime import datetime, timedelta
 from typing import Any, Callable, Coroutine, Dict, List, Optional, TypeVar
 from urllib.parse import quote_plus
 
-import orjson
 import pytest
 from brotli_asgi import BrotliMiddleware
 from fastapi import Request
@@ -232,7 +232,7 @@ async def test_app_query_extension(load_test_data, app_client, load_test_collect
     resp_json = resp.json()
     assert len(resp_json["features"]) == 1
 
-    params["query"] = quote_plus(orjson.dumps(params["query"]))
+    params["query"] = quote_plus(json.dumps(params["query"]))
     resp = await app_client.get("/search", params=params)
     assert resp.status_code == 200
     resp_json = resp.json()
@@ -324,7 +324,7 @@ async def test_app_query_extension_neq(load_test_data, app_client, load_test_col
     resp_json = resp.json()
     assert len(resp_json["features"]) == 0
 
-    params["query"] = quote_plus(orjson.dumps(params["query"]))
+    params["query"] = quote_plus(json.dumps(params["query"]))
     resp = await app_client.get("/search", params=params)
     assert resp.status_code == 200
     resp_json = resp.json()
@@ -494,7 +494,7 @@ async def test_search_point_intersects(load_test_data, app_client, load_test_col
     resp_json = resp.json()
     assert len(resp_json["features"]) == 1
 
-    params["intersects"] = orjson.dumps(params["intersects"]).decode("utf-8")
+    params["intersects"] = json.dumps(params["intersects"])
     resp = await app_client.get("/search", params=params)
     assert resp.status_code == 200
     resp_json = resp.json()
@@ -726,7 +726,7 @@ async def test_get_collections_search_query(
     # the backend injects a `type = Collection` constraint on /collections; when
     # the client uses the legacy `query` parameter it must be merged into `query`
     # since pgstac rejects a `query` + `filter` payload
-    query = quote_plus(orjson.dumps({"id": {"eq": load_test_collection["id"]}}))
+    query = quote_plus(json.dumps({"id": {"eq": load_test_collection["id"]}}))
     resp = await app_client.get("/collections", params={"query": query})
     assert resp.status_code == 200
     collections = resp.json()["collections"]
@@ -746,15 +746,15 @@ async def test_get_collections_search_query(
         },
     )
     assert resp.status_code == 201
-    query = quote_plus(orjson.dumps({"id": {"eq": "test-catalog-query"}}))
+    query = quote_plus(json.dumps({"id": {"eq": "test-catalog-query"}}))
     resp = await app_client.get("/collections", params={"query": query})
     assert resp.status_code == 200
     assert len(resp.json()["collections"]) == 0
 
     # the cql2 `filter` parameter still works through the AND-wrapped path
-    cql2_filter = orjson.dumps(
+    cql2_filter = json.dumps(
         {"op": "=", "args": [{"property": "id"}, load_test2_collection.id]}
-    ).decode()
+    )
     resp = await app_client.get(
         "/collections",
         params={"filter-lang": "cql2-json", "filter": cql2_filter},
