@@ -2743,3 +2743,85 @@ async def test_catalog_search_conformance(app_client):
     conforms = set(resp.json()["conformsTo"])
     for uri in CATALOGS_SEARCH_CONFORMANCE:
         assert uri in conforms
+
+
+@pytest.mark.asyncio
+async def test_catalog_collection_keeps_stored_links(app_client):
+    """Test that a collection under a catalog keeps the links stored with it."""
+    stored = [
+        {
+            "rel": "license",
+            "href": "https://creativecommons.org/licenses/by/4.0/",
+            "type": "text/html",
+        },
+        {
+            "rel": "wms",
+            "href": "https://example.com/wms",
+            "type": "image/png",
+            "wms:layers": ["a"],
+        },
+        # inferred by the server, so dropped
+        {"rel": "parent", "href": "https://example.com/elsewhere"},
+    ]
+    await create_catalog(app_client, "catalog-for-stored-links")
+
+    # A collection created under the catalog, and one created first then linked
+    resp = await app_client.post(
+        "/catalogs/catalog-for-stored-links/collections",
+        json={
+            "id": "collection-with-stored-links",
+            "type": "Collection",
+            "description": "Collection with stored links",
+            "stac_version": "1.0.0",
+            "license": "CC-BY-4.0",
+            "extent": {
+                "spatial": {"bbox": [[-180, -90, 180, 90]]},
+                "temporal": {"interval": [[None, None]]},
+            },
+            "links": stored,
+        },
+    )
+    assert resp.status_code == 201
+    collection = await create_collection(app_client, "linked-collection-with-links")
+    collection["links"] = stored
+    resp = await app_client.put(
+        "/collections/linked-collection-with-links", json=collection
+    )
+    assert resp.status_code == 200
+    resp = await app_client.post(
+        "/catalogs/catalog-for-stored-links/collections",
+        json={"id": "linked-collection-with-links"},
+    )
+    assert resp.status_code == 200
+
+    def check(links):
+        by_rel = {}
+        for link in links:
+            by_rel.setdefault(link["rel"], []).append(link)
+        assert by_rel["license"][0]["href"] == stored[0]["href"]
+        assert by_rel["wms"][0]["href"] == stored[1]["href"]
+        assert by_rel["wms"][0]["wms:layers"] == ["a"]
+        assert len(by_rel["parent"]) == 1
+        assert by_rel["parent"][0]["href"].endswith("/catalogs/catalog-for-stored-links")
+        assert len(by_rel["self"]) == 1
+
+    for collection_id in [
+        "collection-with-stored-links",
+        "linked-collection-with-links",
+    ]:
+        resp = await app_client.get(f"/collections/{collection_id}")
+        assert resp.status_code == 200
+        assert any(link["rel"] == "wms" for link in resp.json()["links"])
+
+        resp = await app_client.get(
+            f"/catalogs/catalog-for-stored-links/collections/{collection_id}"
+        )
+        assert resp.status_code == 200
+        check(resp.json()["links"])
+
+    resp = await app_client.get("/catalogs/catalog-for-stored-links/collections")
+    assert resp.status_code == 200
+    collections = resp.json()["collections"]
+    assert len(collections) == 2
+    for collection in collections:
+        check(collection["links"])
