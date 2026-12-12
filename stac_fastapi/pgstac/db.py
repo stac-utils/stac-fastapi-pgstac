@@ -5,10 +5,10 @@ from collections.abc import AsyncIterator, Callable, Generator
 from contextlib import asynccontextmanager, contextmanager
 from typing import Literal
 
-import orjson
 from asyncpg import Connection, Pool, exceptions
 from buildpg import V, asyncpg, render
 from fastapi import FastAPI, HTTPException, Request
+from pydantic_core import from_json
 from stac_fastapi.types.errors import (
     ConflictError,
     DatabaseError,
@@ -20,17 +20,17 @@ from stac_fastapi.pgstac.config import PostgresSettings
 
 
 async def con_init(conn):
-    """Use orjson for json returns."""
+    """Set JSON/JSONB codecs (stdlib encoder, pydantic-core decoder)."""
     await conn.set_type_codec(
         "json",
-        encoder=orjson.dumps,
-        decoder=orjson.loads,
+        encoder=json.dumps,
+        decoder=from_json,
         schema="pg_catalog",
     )
     await conn.set_type_codec(
         "jsonb",
-        encoder=orjson.dumps,
-        decoder=orjson.loads,
+        encoder=json.dumps,
+        decoder=from_json,
         schema="pg_catalog",
     )
 

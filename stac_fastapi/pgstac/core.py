@@ -6,7 +6,6 @@ from typing import Any, cast
 from urllib.parse import unquote_plus, urljoin
 
 import attr
-import orjson
 from asyncpg.exceptions import InvalidDatetimeFormatError
 from buildpg import render
 from cql2 import Expr
@@ -109,7 +108,7 @@ class CoreCrudClient(AsyncBaseCoreClient):
                 "bbox": bbox,
                 "limit": limit,
                 "offset": offset,
-                "query": orjson.loads(unquote_plus(query)) if query else query,
+                "query": json.loads(unquote_plus(query)) if query else query,
             }
 
             clean_args = self._clean_search_args(
@@ -133,7 +132,7 @@ class CoreCrudClient(AsyncBaseCoreClient):
         # injected into whichever parameter the client already used
         if "query" in clean_args and "filter" not in clean_args:
             if isinstance(clean_args["query"], str):
-                clean_args["query"] = orjson.loads(clean_args["query"])
+                clean_args["query"] = json.loads(clean_args["query"])
             clean_args["query"]["type"] = {"eq": "Collection"}
         elif "filter" in clean_args:
             clean_args["filter"] = {
@@ -452,7 +451,7 @@ class CoreCrudClient(AsyncBaseCoreClient):
             "datetime": datetime,
             "limit": limit,
             "token": token,
-            "query": orjson.loads(unquote_plus(query)) if query else query,
+            "query": json.loads(unquote_plus(query)) if query else query,
         }
 
         clean = self._clean_search_args(
@@ -583,7 +582,7 @@ class CoreCrudClient(AsyncBaseCoreClient):
             "bbox": bbox,
             "limit": limit,
             "token": token,
-            "query": orjson.loads(unquote_plus(query)) if query else query,
+            "query": json.loads(unquote_plus(query)) if query else query,
         }
 
         clean = self._clean_search_args(
@@ -668,7 +667,7 @@ def clean_search_args(  # noqa: C901
                 base_args["filter"] = expr.to_json()
                 base_args["filter_lang"] = "cql2-json"
             else:
-                base_args["filter"] = orjson.loads(filter_query)
+                base_args["filter"] = json.loads(filter_query)
                 Expr(base_args["filter"]).validate()
                 base_args["filter_lang"] = filter_lang
         # cql2 raises a bare Exception on parse errors
@@ -679,7 +678,7 @@ def clean_search_args(  # noqa: C901
         base_args["datetime"] = datetime
 
     if intersects:
-        base_args["intersects"] = orjson.loads(unquote_plus(intersects))
+        base_args["intersects"] = json.loads(unquote_plus(intersects))
 
     if sortby:
         # https://github.com/radiantearth/stac-spec/tree/master/api-spec/extensions/sort#http-get-or-post-form
