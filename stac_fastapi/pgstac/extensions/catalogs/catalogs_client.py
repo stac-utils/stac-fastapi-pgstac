@@ -3,6 +3,7 @@
 import json
 import logging
 from typing import Any, cast
+from urllib.parse import urljoin
 
 import attr
 from buildpg import render
@@ -38,6 +39,7 @@ from stac_fastapi.pgstac.extensions.catalogs.catalogs_links import (
     SubCatalogLinks,
 )
 from stac_fastapi.pgstac.models.links import (
+    INFERRED_LINK_RELS,
     CollectionSearchPagingLinks,
     ItemCollectionLinks,
     PagingLinks,
@@ -387,6 +389,9 @@ class CatalogsClient(AsyncBaseCatalogsClient, AsyncCatalogsSearchClient):
         base_url = get_base_url(request).rstrip("/")
         self_href = f"{base_url}{path}"
 
+        # The links stored with the collection (license, via, web map links...)
+        stored_links = collection.get("links") or []
+
         # For scoped endpoint, generate links pointing to this specific catalog
         collection["links"] = CatalogsClient._generate_base_collection_links(
             collection_id, catalog_id, base_url, self_href
@@ -415,8 +420,45 @@ class CatalogsClient(AsyncBaseCatalogsClient, AsyncCatalogsSearchClient):
         if duplicate:
             collection["links"].extend(duplicate)
 
+        # Keep the stored links, as GET /collections/{collection_id} does
+        collection["links"].extend(
+            CatalogsClient._stored_collection_links(
+                stored_links, collection["links"], base_url
+            )
+        )
+
         # Remove internal metadata
         collection.pop("parent_ids", None)
+
+    @staticmethod
+    def _stored_collection_links(
+        stored_links: list[dict],
+        generated_links: list[dict],
+        base_url: str,
+    ) -> list[dict]:
+        """Return the stored links of a collection to keep in a scoped response.
+
+        Links whose rel the server infers (self, parent, root, items...) and the
+        queryables link are dropped, since the scoped endpoint generates its own,
+        and so is any link already generated with the same rel and href. Relative
+        hrefs are resolved against the base URL, as for /collections.
+        """
+        generated = {(link.get("rel"), link.get("href")) for link in generated_links}
+        dropped_rels = {
+            *INFERRED_LINK_RELS,
+            "http://www.opengis.net/def/rel/ogc/1.0/queryables",
+        }
+        kept = []
+        for link in stored_links:
+            if not isinstance(link, dict) or not link.get("href"):
+                continue
+            if link.get("rel") in dropped_rels:
+                continue
+            href = urljoin(f"{base_url}/", str(link["href"]))
+            if (link.get("rel"), href) in generated:
+                continue
+            kept.append({**link, "href": href})
+        return kept
 
     @staticmethod
     def _generate_base_collection_links(
