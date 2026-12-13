@@ -1,5 +1,13 @@
 # Changelog
 
+## [7.4.1](https://github.com/stac-utils/stac-fastapi-pgstac/compare/7.4.0...7.4.1) (2026-12-13)
+
+
+### Bug Fixes
+
+* **catalogs:** keep stored links and generate scoped links in every catalog-scoped response ([#474](https://github.com/stac-utils/stac-fastapi-pgstac/issues/474)) ([32a3464](https://github.com/stac-utils/stac-fastapi-pgstac/commit/32a34641a8b11fb6dc69aa39047cb566c352cb8f))
+* **docker:** harden Dockerfile and Dockerfile.tests ([#470](https://github.com/stac-utils/stac-fastapi-pgstac/issues/470)) ([2251539](https://github.com/stac-utils/stac-fastapi-pgstac/commit/22515390a775d5306dd34d3f959a94060f2e9b33))
+
 ## [7.4.0](https://github.com/stac-utils/stac-fastapi-pgstac/compare/7.3.0...7.4.0) (2026-11-24)
 
 
