@@ -526,8 +526,13 @@ async def test_create_sub_catalog(app_client):
     )
     assert created_sub_catalog["id"] == "sub-catalog-1"
     assert created_sub_catalog["type"] == "Catalog"
-    assert "parent_ids" in created_sub_catalog
-    assert "parent-catalog" in created_sub_catalog["parent_ids"]
+    # parent_ids is internal: the response carries the generated links instead
+    assert "parent_ids" not in created_sub_catalog
+    parent_links = [
+        link for link in created_sub_catalog["links"] if link["rel"] == "parent"
+    ]
+    assert len(parent_links) == 1
+    assert parent_links[0]["href"].endswith("/catalogs/parent-catalog")
 
 
 @pytest.mark.asyncio
@@ -2743,3 +2748,267 @@ async def test_catalog_search_conformance(app_client):
     conforms = set(resp.json()["conformsTo"])
     for uri in CATALOGS_SEARCH_CONFORMANCE:
         assert uri in conforms
+
+
+@pytest.mark.asyncio
+async def test_catalog_collection_keeps_stored_links(app_client):
+    """Test that a collection under a catalog keeps the links stored with it."""
+    stored = [
+        {
+            "rel": "license",
+            "href": "https://creativecommons.org/licenses/by/4.0/",
+            "type": "text/html",
+        },
+        {
+            "rel": "wms",
+            "href": "https://example.com/wms",
+            "type": "image/png",
+            "wms:layers": ["a"],
+        },
+        # inferred by the server, so dropped
+        {"rel": "parent", "href": "https://example.com/elsewhere"},
+    ]
+    await create_catalog(app_client, "catalog-for-stored-links")
+
+    # A collection created under the catalog, and one created first then linked
+    resp = await app_client.post(
+        "/catalogs/catalog-for-stored-links/collections",
+        json={
+            "id": "collection-with-stored-links",
+            "type": "Collection",
+            "description": "Collection with stored links",
+            "stac_version": "1.0.0",
+            "license": "CC-BY-4.0",
+            "extent": {
+                "spatial": {"bbox": [[-180, -90, 180, 90]]},
+                "temporal": {"interval": [[None, None]]},
+            },
+            "links": stored,
+        },
+    )
+    assert resp.status_code == 201
+    collection = await create_collection(app_client, "linked-collection-with-links")
+    collection["links"] = stored
+    resp = await app_client.put(
+        "/collections/linked-collection-with-links", json=collection
+    )
+    assert resp.status_code == 200
+    resp = await app_client.post(
+        "/catalogs/catalog-for-stored-links/collections",
+        json={"id": "linked-collection-with-links"},
+    )
+    assert resp.status_code == 200
+
+    def check(links):
+        by_rel = {}
+        for link in links:
+            by_rel.setdefault(link["rel"], []).append(link)
+        assert by_rel["license"][0]["href"] == stored[0]["href"]
+        assert by_rel["wms"][0]["href"] == stored[1]["href"]
+        assert by_rel["wms"][0]["wms:layers"] == ["a"]
+        assert len(by_rel["parent"]) == 1
+        assert by_rel["parent"][0]["href"].endswith("/catalogs/catalog-for-stored-links")
+        assert len(by_rel["self"]) == 1
+
+    for collection_id in [
+        "collection-with-stored-links",
+        "linked-collection-with-links",
+    ]:
+        resp = await app_client.get(f"/collections/{collection_id}")
+        assert resp.status_code == 200
+        assert any(link["rel"] == "wms" for link in resp.json()["links"])
+
+        resp = await app_client.get(
+            f"/catalogs/catalog-for-stored-links/collections/{collection_id}"
+        )
+        assert resp.status_code == 200
+        check(resp.json()["links"])
+
+    resp = await app_client.get("/catalogs/catalog-for-stored-links/collections")
+    assert resp.status_code == 200
+    collections = resp.json()["collections"]
+    assert len(collections) == 2
+    for collection in collections:
+        check(collection["links"])
+
+
+def _links_by_rel(links):
+    by_rel = {}
+    for link in links:
+        by_rel.setdefault(link["rel"], []).append(link)
+    return by_rel
+
+
+@pytest.mark.asyncio
+async def test_catalog_scoped_structural_stored_links(app_client):
+    """Stored related/canonical/duplicate links don't repeat or contradict generated ones."""
+    collection_id = "collection-structural-links"
+    await create_catalog(app_client, "catalog-structural-links")
+    resp = await app_client.post(
+        "/catalogs/catalog-structural-links/collections",
+        json={
+            "id": collection_id,
+            "type": "Collection",
+            "description": "Collection with stored structural links",
+            "stac_version": "1.0.0",
+            "license": "CC-BY-4.0",
+            "extent": {
+                "spatial": {"bbox": [[-180, -90, 180, 90]]},
+                "temporal": {"interval": [[None, None]]},
+            },
+            "links": [
+                # another site: kept
+                {"rel": "related", "href": "https://example.org/monuments"},
+                # copies of an earlier scoped response: dropped
+                {"rel": "related", "href": "catalogs/former-catalog"},
+                {
+                    "rel": "duplicate",
+                    "href": f"catalogs/former-catalog/collections/{collection_id}",
+                },
+                # the same rel and href as the generated canonical link: deduplicated
+                {"rel": "canonical", "href": f"collections/{collection_id}"},
+            ],
+        },
+    )
+    assert resp.status_code == 201, resp.text
+
+    for path, key in [
+        (f"/catalogs/catalog-structural-links/collections/{collection_id}", None),
+        ("/catalogs/catalog-structural-links/children", "children"),
+    ]:
+        resp = await app_client.get(path)
+        assert resp.status_code == 200, resp.text
+        body = resp.json()
+        links = body[key][0]["links"] if key else body["links"]
+        by_rel = _links_by_rel(links)
+        assert [link["href"] for link in by_rel["related"]] == [
+            "https://example.org/monuments"
+        ]
+        assert "duplicate" not in by_rel
+        assert len(by_rel["canonical"]) == 1
+
+
+@pytest.mark.asyncio
+async def test_catalog_children_keep_resolved_stored_links(app_client):
+    """/children keeps stored links like the scoped collection endpoints do."""
+    await create_catalog(app_client, "catalog-children-stored-links")
+    collection = await create_collection(app_client, "child-with-stored-links")
+    collection["links"] = [
+        {"rel": "license", "href": "license.html"},
+        {
+            "rel": "http://www.opengis.net/def/rel/ogc/1.0/queryables",
+            "href": "https://example.com/stale-queryables",
+        },
+    ]
+    resp = await app_client.put("/collections/child-with-stored-links", json=collection)
+    assert resp.status_code == 200, resp.text
+    resp = await app_client.post(
+        "/catalogs/catalog-children-stored-links/collections",
+        json={"id": "child-with-stored-links"},
+    )
+    assert resp.status_code == 200, resp.text
+
+    resp = await app_client.get("/catalogs/catalog-children-stored-links/children")
+    assert resp.status_code == 200, resp.text
+    by_rel = _links_by_rel(resp.json()["children"][0]["links"])
+    assert len(by_rel["license"]) == 1
+    assert by_rel["license"][0]["href"].startswith("http")
+    assert by_rel["license"][0]["href"].endswith("/license.html")
+    queryables = by_rel.get("http://www.opengis.net/def/rel/ogc/1.0/queryables", [])
+    assert all("stale-queryables" not in link["href"] for link in queryables)
+
+
+@pytest.mark.asyncio
+async def test_catalog_scoped_write_responses(app_client):
+    """Scoped create and update responses have generated links and no parent_ids."""
+    await create_catalog(app_client, "catalog-write-responses")
+
+    # POST /catalogs/{catalogId}/collections, creating a new collection
+    created = await create_catalog_collection(
+        app_client, "catalog-write-responses", "collection-write-responses"
+    )
+    assert "parent_ids" not in created
+    by_rel = _links_by_rel(created["links"])
+    assert by_rel["self"][0]["href"].endswith(
+        "/catalogs/catalog-write-responses/collections/collection-write-responses"
+    )
+    assert by_rel["parent"][0]["href"].endswith("/catalogs/catalog-write-responses")
+
+    # PUT /catalogs/{catalogId}/collections/{collectionId}
+    created["title"] = "Updated"
+    created["links"] = [
+        {"rel": "self", "href": "https://example.com/stale-self"},
+        {"rel": "license", "href": "https://example.com/license"},
+    ]
+    resp = await app_client.put(
+        "/catalogs/catalog-write-responses/collections/collection-write-responses",
+        json=created,
+    )
+    assert resp.status_code == 200, resp.text
+    updated = resp.json()
+    assert "parent_ids" not in updated
+    by_rel = _links_by_rel(updated["links"])
+    assert len(by_rel["self"]) == 1
+    assert by_rel["self"][0]["href"].endswith(
+        "/catalogs/catalog-write-responses/collections/collection-write-responses"
+    )
+    assert by_rel["license"][0]["href"] == "https://example.com/license"
+
+    # the stale self link was not stored
+    resp = await app_client.get("/collections/collection-write-responses")
+    assert resp.status_code == 200, resp.text
+    self_links = _links_by_rel(resp.json()["links"])["self"]
+    assert [link["href"] for link in self_links] != ["https://example.com/stale-self"]
+    assert all("stale-self" not in link["href"] for link in self_links)
+
+    # POST /catalogs/{catalogId}/catalogs, creating a new sub-catalog
+    sub = await create_sub_catalog(
+        app_client, "catalog-write-responses", "sub-catalog-write-responses"
+    )
+    assert "parent_ids" not in sub
+    by_rel = _links_by_rel(sub["links"])
+    assert by_rel["self"][0]["href"].endswith("/catalogs/sub-catalog-write-responses")
+    assert by_rel["parent"][0]["href"].endswith("/catalogs/catalog-write-responses")
+
+
+@pytest.mark.asyncio
+async def test_catalog_scoped_item_links(
+    app_client, load_test_data, load_test_collection
+):
+    """Items under a catalog get scoped self, parent and collection links."""
+    catalog = await create_catalog(app_client, "catalog-item-links")
+    collection_id = "test-collection"
+    resp = await app_client.post(
+        f"/catalogs/{catalog['id']}/collections", json={"id": collection_id}
+    )
+    assert resp.status_code == 200, resp.text
+
+    item = load_test_data("test2_item.json")
+    item["collection"] = collection_id
+    item["links"] = [{"rel": "license", "href": "https://example.com/license"}]
+    resp = await app_client.post(f"/collections/{collection_id}/items", json=item)
+    assert resp.status_code == 201, resp.text
+
+    scoped_collection = f"/catalogs/{catalog['id']}/collections/{collection_id}"
+
+    def check(links):
+        by_rel = _links_by_rel(links)
+        assert len(by_rel["self"]) == 1
+        assert by_rel["self"][0]["href"].endswith(
+            f"{scoped_collection}/items/{item['id']}"
+        )
+        for rel in ("parent", "collection"):
+            assert len(by_rel[rel]) == 1
+            assert by_rel[rel][0]["href"].endswith(scoped_collection)
+        assert len(by_rel["root"]) == 1
+        assert by_rel["license"][0]["href"] == "https://example.com/license"
+
+    resp = await app_client.get(f"{scoped_collection}/items/{item['id']}")
+    assert resp.status_code == 200, resp.text
+    check(resp.json()["links"])
+
+    resp = await app_client.get(f"{scoped_collection}/items")
+    assert resp.status_code == 200, resp.text
+    features = [f for f in resp.json()["features"] if f["id"] == item["id"]]
+    assert len(features) == 1
+    check(features[0]["links"])
