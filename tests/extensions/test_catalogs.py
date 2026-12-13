@@ -2,6 +2,7 @@
 
 import logging
 from unittest.mock import patch
+from urllib.parse import unquote
 
 import pytest
 from stac_fastapi.extensions.collection_search import CollectionSearchConformanceClasses
@@ -3012,3 +3013,40 @@ async def test_catalog_scoped_item_links(
     features = [f for f in resp.json()["features"] if f["id"] == item["id"]]
     assert len(features) == 1
     check(features[0]["links"])
+
+
+@pytest.mark.asyncio
+async def test_catalog_collection_items_paging(app_client, load_test_data):
+    """The next and prev links of a catalog's collection items lead to the pages."""
+    catalog = await create_catalog(app_client, "items-paging-catalog")
+    collection = await create_catalog_collection(
+        app_client, catalog["id"], "items-paging-collection"
+    )
+    item = load_test_data("test2_item.json")
+    for i in range(3):
+        it = {**item, "id": f"paging-item-{i}", "collection": collection["id"]}
+        resp = await app_client.post(f"/collections/{collection['id']}/items", json=it)
+        assert resp.status_code == 201, resp.text
+
+    base = f"/catalogs/{catalog['id']}/collections/{collection['id']}/items"
+    resp = await app_client.get(base, params={"limit": 1})
+    assert resp.status_code == 200, resp.text
+    seen = [f["id"] for f in resp.json()["features"]]
+    links = resp.json()["links"]
+    for _ in range(2):
+        next_link = next(link for link in links if link["rel"] == "next")
+        assert "token=next:" in unquote(next_link["href"])
+        assert "next:next:" not in unquote(next_link["href"])
+        assert base in next_link["href"]
+        resp = await app_client.get(next_link["href"])
+        assert resp.status_code == 200, resp.text
+        seen += [f["id"] for f in resp.json()["features"]]
+        links = resp.json()["links"]
+    assert sorted(seen) == ["paging-item-0", "paging-item-1", "paging-item-2"]
+
+    prev_link = next(link for link in links if link["rel"] == "previous")
+    assert "token=prev:" in unquote(prev_link["href"])
+    assert "prev:prev:" not in unquote(prev_link["href"])
+    resp = await app_client.get(prev_link["href"])
+    assert resp.status_code == 200, resp.text
+    assert [f["id"] for f in resp.json()["features"]] == seen[1:2]
