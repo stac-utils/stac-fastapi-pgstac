@@ -25,8 +25,9 @@ def merge_stored_links(
     everywhere. Relative hrefs are resolved against the base URL. A stored link
     is dropped when:
 
-    - its rel is one the server infers (self, parent, root, items...) or is the
-      queryables rel, since scoped responses generate their own;
+    - its rel is one the server infers (self, parent, root, items...);
+    - its rel is queryables and a queryables link was generated: a collection
+      gets one, a catalog has none generated and keeps its stored one;
     - its rel is structural (`related`, `canonical`, `duplicate`) and it points
       into this API's `/catalogs/` tree, or its rel is `duplicate`: those are
       generated from `parent_ids`, so a stored one can only be a copy of an
@@ -37,7 +38,9 @@ def merge_stored_links(
     """
     base = base_url.rstrip("/")
     generated = {(link.get("rel"), link.get("href")) for link in generated_links}
-    dropped_rels = {*INFERRED_LINK_RELS, Relations.queryables.value, "duplicate"}
+    dropped_rels = {*INFERRED_LINK_RELS, "duplicate"}
+    if any(link.get("rel") == Relations.queryables.value for link in generated_links):
+        dropped_rels.add(Relations.queryables.value)
     kept = []
     for link in stored_links or []:
         if not isinstance(link, dict) or not link.get("href"):
@@ -236,6 +239,22 @@ class ChildLinks(BaseLinks):
             "rel": Relations.root.value,
             "type": MimeTypes.json.value,
             "href": self.base_url,
+        }
+
+    def link_queryables(self) -> dict | None:
+        """Return the queryables link of a child collection.
+
+        Returns:
+            A link dict pointing to /collections/{collectionId}/queryables, as
+            the scoped collection endpoint gives it, or None for a catalog.
+        """
+        if self.child_type == "Catalog":
+            return None
+        return {
+            "rel": Relations.queryables.value,
+            "type": MimeTypes.jsonschema.value,
+            "title": "Queryables",
+            "href": self.resolve(f"collections/{self.child_id}/queryables"),
         }
 
     def link_related(self) -> list[dict] | None:
