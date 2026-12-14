@@ -3058,9 +3058,9 @@ async def test_catalog_scoped_routes_enforce_membership(app_client, load_test_da
     assert resp.status_code == 200, resp.text
     resp = await app_client.put(f"{good}", json=collection)
     assert resp.status_code == 200, resp.text
-    
-    
-@pytest.mark.asyncio  
+
+
+@pytest.mark.asyncio
 async def test_catalog_collection_items_paging(app_client, load_test_data):
     """The next and prev links of a catalog's collection items lead to the pages."""
     catalog = await create_catalog(app_client, "items-paging-catalog")
