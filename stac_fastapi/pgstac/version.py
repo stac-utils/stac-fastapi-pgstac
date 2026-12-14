@@ -1,3 +1,3 @@
 """library version."""
 
-__version__ = "7.4.2"
+__version__ = "7.4.3"
