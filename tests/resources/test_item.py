@@ -9,16 +9,14 @@ from urllib.parse import parse_qs, urljoin, urlparse
 
 import pystac
 import pytest
+from geojson_pydantic import Polygon
 from httpx import AsyncClient
 from pystac.utils import datetime_to_str
-from shapely.geometry import Polygon
 from stac_fastapi.types.rfc3339 import rfc3339_str_to_datetime
 from stac_pydantic import Collection, Item
 from starlette.requests import Request
 
 from stac_fastapi.pgstac.models.links import CollectionLinks
-
-from ..conftest import requires_pgstac_0_9_2
 
 
 async def test_create_collection(app_client, load_test_data: Callable):
@@ -1230,7 +1228,9 @@ async def test_field_extension_exclude_and_include(
 
     resp = await app_client.post("/search", json=body)
     resp_json = resp.json()
-    assert "properties" not in resp_json["features"][0]
+    assert "properties" in resp_json["features"][0]
+    assert "eo:cloud_cover" in resp_json["features"][0]["properties"].keys()
+    assert len(resp_json["features"][0]["properties"].keys()) == 1
 
 
 async def test_field_extension_exclude_default_includes(
@@ -1312,7 +1312,28 @@ async def test_field_extension_exclude_deeply_nested_included_subkeys(
 
     resp_assets = resp_json["features"][0]["assets"]
     assert "type" in resp_assets["ANG"]
-    assert "href" not in resp_assets["ANG"]
+    assert "href" in resp_assets["ANG"]
+
+
+async def test_field_extension_exclude_root_of_included_subkeys(
+    app_client, load_test_item, load_test_collection
+):
+    """Test that a root key of included nested object is not excluded"""
+    body = {
+        "fields": {
+            "include": ["assets.ANG.type"],
+            "exclude": ["assets.ANG"],
+        }
+    }
+
+    resp = await app_client.post("/search", json=body)
+    assert resp.status_code == 200
+    resp_json = resp.json()
+
+    resp_assets = resp_json["features"][0]["assets"]
+    assert "ANG" in resp_assets
+    assert "type" in resp_assets["ANG"]
+    assert len(resp_assets["ANG"].keys()) == 1
 
 
 async def test_field_extension_exclude_links(
@@ -1344,7 +1365,7 @@ async def test_field_extension_include_only_non_existant_field(
 async def test_search_intersects_and_bbox(app_client):
     """Test POST search intersects and bbox are mutually exclusive (core)"""
     bbox = [-118, 34, -117, 35]
-    geoj = Polygon.from_bounds(*bbox).__geo_interface__
+    geoj = Polygon.from_bounds(*bbox).model_dump(exclude_none=True)
     params = {"bbox": bbox, "intersects": geoj}
     resp = await app_client.post("/search", json=params)
     assert resp.status_code == 400
@@ -1690,9 +1711,13 @@ async def test_get_search_link_media(app_client):
     assert get_self_link["type"] == "application/geo+json"
 
 
-@requires_pgstac_0_9_2
 @pytest.mark.asyncio
 async def test_item_search_freetext(app_client, load_test_data, load_test_collection):
+    res = await app_client.get("/_mgmt/health")
+    pgstac_version = res.json()["pgstac"]["pgstac_version"]
+    if tuple(map(int, pgstac_version.split("."))) < (0, 9, 2):
+        pytest.skip("Need PgSTAC > 0.9.2")
+
     test_item = load_test_data("test_item.json")
     resp = await app_client.post(
         f"/collections/{test_item['collection']}/items", json=test_item
@@ -1719,3 +1744,118 @@ async def test_item_search_freetext(app_client, load_test_data, load_test_collec
         params={"q": "yo"},
     )
     assert resp.json()["numberReturned"] == 0
+
+
+@pytest.mark.asyncio
+async def test_base_item_key_not_stored(app_client, load_test_data, load_test_collection):
+    """A submitted `pgstac:base_item` is not stored through bulk insert or JSON Patch."""
+    collection_id = load_test_collection["id"]
+    item = load_test_data("test_item.json")
+    item["pgstac:base_item"] = 1
+    item_url = f"/collections/{collection_id}/items/{item['id']}"
+
+    resp = await app_client.post(
+        f"/collections/{collection_id}/bulk_items", json={"items": {item["id"]: item}}
+    )
+    assert resp.status_code == 200
+    resp = await app_client.get(item_url)
+    assert resp.status_code == 200
+    assert "pgstac:base_item" not in resp.text
+
+    operations = [{"op": "add", "path": "/pgstac:base_item", "value": 1}]
+    resp = await app_client.patch(item_url, json=operations)
+    assert resp.status_code == 200
+    resp = await app_client.get(item_url)
+    assert resp.status_code == 200
+    assert "pgstac:base_item" not in resp.text
+
+
+@pytest.mark.asyncio
+async def test_item_asset_change(app_client, load_test_data):
+    """Check that changing item_assets in collection does
+    not affect existing items if hydration should not occur.
+
+    """
+    # load collection
+    data = load_test_data("test2_collection.json")
+    collection_id = data["id"]
+
+    resp = await app_client.post("/collections", json=data)
+    assert "item_assets" in data
+    assert resp.status_code == 201
+    assert "item_assets" in resp.json()
+
+    # load items
+    test_item = load_test_data("test2_item.json")
+    resp = await app_client.post(f"/collections/{collection_id}/items", json=test_item)
+    assert resp.status_code == 201
+
+    # check list of items
+    resp = await app_client.get(
+        f"/collections/{collection_id}/items", params={"limit": 1}
+    )
+    assert len(resp.json()["features"]) == 1
+    assert resp.status_code == 200
+
+    # NOTE: API or PgSTAC Hydration we should get the same values as original Item
+    assert (
+        test_item["assets"]["red"]["raster:bands"]
+        == resp.json()["features"][0]["assets"]["red"]["raster:bands"]
+    )
+
+    # NOTE: `description` is not in the item body but in the collection's item-assets
+    # because it's not in the original item it won't be hydrated
+    assert not resp.json()["features"][0]["assets"]["qa_pixel"].get("description")
+
+    ###########################################################################
+    # Remove item_assets in collection
+    operations = [
+        {"op": "remove", "path": "/item_assets"},
+        {"op": "replace", "path": "/stac_version", "value": "1.1.0"},
+    ]
+    resp = await app_client.patch(f"/collections/{collection_id}", json=operations)
+    assert resp.status_code == 200
+
+    # Make sure item_assets is not in collection response
+    resp = await app_client.get(f"/collections/{collection_id}")
+    assert resp.status_code == 200
+    assert "item_assets" not in resp.json()
+    ###########################################################################
+
+    resp = await app_client.get(
+        f"/collections/{collection_id}/items", params={"limit": 1}
+    )
+    assert len(resp.json()["features"]) == 1
+    assert resp.status_code == 200
+
+    res = await app_client.get("/_mgmt/health")
+    if tuple(map(int, res.json()["pgstac"]["pgstac_version"].split("."))) >= (0, 10, 0):
+        # pgstac>=0.10 hydrates each item against its own base item
+        test_item2 = {**test_item, "id": f"{test_item['id']}-2", "stac_version": "1.1.0"}
+        resp = await app_client.post(
+            f"/collections/{collection_id}/items", json=test_item2
+        )
+        assert resp.status_code == 201
+        for item in (test_item, test_item2):
+            resp = await app_client.get(
+                f"/collections/{collection_id}/items/{item['id']}"
+            )
+            assert resp.status_code == 200
+            assert "pgstac:base_item" not in resp.text
+            assert resp.json()["assets"] == item["assets"]
+            assert resp.json()["stac_version"] == item["stac_version"]
+        return
+
+    # NOTE: here we should only get `scale`, `offset` and `spatial_resolution`
+    # because the other values were stripped on ingestion (dehydration is a default in PgSTAC)
+    # scale and offset are no in item-asset and spatial_resolution is different, so the value in the item body is kept
+    assert ["scale", "offset", "spatial_resolution"] == list(
+        resp.json()["features"][0]["assets"]["red"]["raster:bands"][0]
+    )
+
+    # Only run this test for PgSTAC hydratation because `exclude_hydrate_markers=True` by default
+    if not app_client._transport.app.state.settings.use_api_hydrate:
+        # NOTE: `description` is not in the original item but in the collection's item-assets
+        # We get "𒍟※" because PgSTAC set it when ingesting (`description`is item-assets)
+        # because we removed item-assets, pgstac cannot hydrate this field, and thus return "𒍟※"
+        assert resp.json()["features"][0]["assets"]["qa_pixel"]["description"] == "𒍟※"

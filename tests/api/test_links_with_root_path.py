@@ -10,18 +10,18 @@ ROOT_PATH = "/stac/v1"
 
 
 @pytest.fixture(scope="function")
-async def app_with_root_path(database, monkeypatch):
+async def app_with_root_path(pgstac, monkeypatch):
     """
     Provides the global stac_fastapi.pgstac.app.app instance, configured with a
     specific ROOT_PATH environment variable and connected to the test database.
     """
 
     monkeypatch.setenv("ROOT_PATH", ROOT_PATH)
-    monkeypatch.setenv("PGUSER", database.user)
-    monkeypatch.setenv("PGPASSWORD", database.password)
-    monkeypatch.setenv("PGHOST", database.host)
-    monkeypatch.setenv("PGPORT", str(database.port))
-    monkeypatch.setenv("PGDATABASE", database.dbname)
+    monkeypatch.setenv("PGUSER", pgstac.user)
+    monkeypatch.setenv("PGPASSWORD", pgstac.password)
+    monkeypatch.setenv("PGHOST", pgstac.host)
+    monkeypatch.setenv("PGPORT", str(pgstac.port))
+    monkeypatch.setenv("PGDATABASE", pgstac.dbname)
     monkeypatch.setenv("ENABLE_TRANSACTIONS_EXTENSIONS", "TRUE")
 
     # Reload the app module to pick up the new environment variables
@@ -29,14 +29,22 @@ async def app_with_root_path(database, monkeypatch):
 
     importlib.reload(stac_fastapi.pgstac.app)
 
-    from stac_fastapi.pgstac.app import app, with_transactions
+    from stac_fastapi.pgstac.app import create_app
+    from stac_fastapi.pgstac.config import Settings
+
+    settings = Settings()
+
+    # Create a new app instance with the updated environment variables
+    app = create_app()
 
     # Ensure the app's root_path is configured as expected
-    assert (
-        app.root_path == ROOT_PATH
-    ), f"app_with_root_path fixture: app.root_path is '{app.root_path}', expected '{ROOT_PATH}'"
+    assert app.root_path == ROOT_PATH, (
+        f"app_with_root_path fixture: app.root_path is '{app.root_path}', expected '{ROOT_PATH}'"
+    )
 
-    await connect_to_db(app, add_write_connection_pool=with_transactions)
+    await connect_to_db(
+        app, add_write_connection_pool=settings.enable_transactions_extensions
+    )
     yield app
     await close_db_connection(app)
 
