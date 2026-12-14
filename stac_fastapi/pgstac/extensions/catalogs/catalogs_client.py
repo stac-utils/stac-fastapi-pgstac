@@ -990,6 +990,11 @@ class CatalogsClient(AsyncBaseCatalogsClient, AsyncCatalogsSearchClient):
                 "numberReturned": 0,
             }
 
+        # The scoped URL must resolve: catalog exists and collection is a member
+        await self.database.get_catalog_collection(
+            catalog_id=catalog_id, collection_id=collection_id, request=request
+        )
+
         # Check if limit is in query params
         if request and not limit:
             limit_param = request.query_params.get("limit")
@@ -1087,6 +1092,10 @@ class CatalogsClient(AsyncBaseCatalogsClient, AsyncCatalogsSearchClient):
         Returns:
             JSONResponse containing the item.
         """
+        # The scoped URL must resolve: catalog exists and collection is a member
+        await self.database.get_catalog_collection(
+            catalog_id=catalog_id, collection_id=collection_id, request=request
+        )
         item = await self.database.get_catalog_collection_item(
             catalog_id=catalog_id,
             collection_id=collection_id,

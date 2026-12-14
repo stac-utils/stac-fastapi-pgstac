@@ -3015,6 +3015,51 @@ async def test_catalog_scoped_item_links(
 
 
 @pytest.mark.asyncio
+async def test_catalog_scoped_routes_enforce_membership(app_client, load_test_data):
+    """Scoped item and collection PUT routes 404 when the scope does not resolve."""
+    await create_catalog(app_client, "catalog-scope")
+    await create_catalog(app_client, "catalog-scope-other")
+    collection = await create_catalog_collection(
+        app_client, "catalog-scope", "collection-scope"
+    )
+    collection_id = collection["id"]
+
+    item = load_test_data("test2_item.json")
+    item["collection"] = collection_id
+    resp = await app_client.post(f"/collections/{collection_id}/items", json=item)
+    assert resp.status_code == 201, resp.text
+
+    missing = f"/catalogs/no-such-catalog/collections/{collection_id}"
+    wrong = f"/catalogs/catalog-scope-other/collections/{collection_id}"
+    good = f"/catalogs/catalog-scope/collections/{collection_id}"
+
+    # item routes under a catalog that does not exist
+    resp = await app_client.get(f"{missing}/items")
+    assert resp.status_code == 404, resp.text
+    resp = await app_client.get(f"{missing}/items/{item['id']}")
+    assert resp.status_code == 404, resp.text
+
+    # item routes under a catalog the collection is not a member of
+    resp = await app_client.get(f"{wrong}/items")
+    assert resp.status_code == 404, resp.text
+    resp = await app_client.get(f"{wrong}/items/{item['id']}")
+    assert resp.status_code == 404, resp.text
+
+    # scoped PUT through a missing catalog or one the collection is not under
+    collection["description"] = "Updated through scope"
+    resp = await app_client.put(f"{missing}", json=collection)
+    assert resp.status_code == 404, resp.text
+    resp = await app_client.put(f"{wrong}", json=collection)
+    assert resp.status_code == 404, resp.text
+
+    # the same requests work when the scope resolves
+    resp = await app_client.get(f"{good}/items/{item['id']}")
+    assert resp.status_code == 200, resp.text
+    resp = await app_client.put(f"{good}", json=collection)
+    assert resp.status_code == 200, resp.text
+
+
+@pytest.mark.asyncio
 async def test_catalog_keeps_stored_queryables_link(app_client):
     """A catalog keeps its stored queryables link, since none is generated for it."""
     queryables_rel = "http://www.opengis.net/def/rel/ogc/1.0/queryables"
