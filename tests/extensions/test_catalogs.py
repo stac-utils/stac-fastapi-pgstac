@@ -3050,3 +3050,59 @@ async def test_catalog_collection_items_paging(app_client, load_test_data):
     resp = await app_client.get(prev_link["href"])
     assert resp.status_code == 200, resp.text
     assert [f["id"] for f in resp.json()["features"]] == seen[1:2]
+    
+
+@pytest.mark.asyncio
+async def test_catalog_keeps_stored_queryables_link(app_client):
+    """A catalog keeps its stored queryables link, since none is generated for it."""
+    queryables_rel = "http://www.opengis.net/def/rel/ogc/1.0/queryables"
+    stored = {
+        "rel": queryables_rel,
+        "type": "application/schema+json",
+        "href": "https://example.com/queryables.json",
+    }
+    await create_catalog(app_client, "parent-queryables")
+    resp = await app_client.post(
+        "/catalogs/parent-queryables/catalogs",
+        json={
+            "id": "catalog-queryables",
+            "type": "Catalog",
+            "description": "Catalog with a stored queryables link",
+            "stac_version": "1.0.0",
+            "links": [stored],
+        },
+    )
+    assert resp.status_code == 201, resp.text
+    await create_catalog_collection(
+        app_client, "catalog-queryables", "collection-queryables"
+    )
+
+    def queryables(links):
+        return [link["href"] for link in links if link["rel"] == queryables_rel]
+
+    resp = await app_client.get("/catalogs/catalog-queryables")
+    assert resp.status_code == 200, resp.text
+    assert queryables(resp.json()["links"]) == [stored["href"]]
+
+    resp = await app_client.get("/catalogs/parent-queryables/catalogs")
+    assert resp.status_code == 200, resp.text
+    (sub,) = [c for c in resp.json()["catalogs"] if c["id"] == "catalog-queryables"]
+    assert queryables(sub["links"]) == [stored["href"]]
+
+    resp = await app_client.get("/catalogs/parent-queryables/children")
+    assert resp.status_code == 200, resp.text
+    (child,) = [c for c in resp.json()["children"] if c["id"] == "catalog-queryables"]
+    assert queryables(child["links"]) == [stored["href"]]
+
+    # a collection gets its generated queryables link, once
+    resp = await app_client.get(
+        "/catalogs/catalog-queryables/collections/collection-queryables"
+    )
+    assert resp.status_code == 200, resp.text
+    resp_children = await app_client.get("/catalogs/catalog-queryables/children")
+    assert resp_children.status_code == 200, resp_children.text
+    (child,) = resp_children.json()["children"]
+    for links in (resp.json()["links"], child["links"]):
+        hrefs = queryables(links)
+        assert len(hrefs) == 1
+        assert hrefs[0].endswith("/collections/collection-queryables/queryables")
