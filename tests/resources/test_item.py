@@ -1915,9 +1915,17 @@ async def test_item_asset_change_two(app_client_no_ext, load_test_data):
     assert len(resp.json()["features"]) == 1
     assert resp.status_code == 200
 
-    # Because we now have `blue` in item_assets, it will be added in the item
-    assert list(resp.json()["features"][0]["assets"]) == ["red", "blue"]
-    assert (
-        resp.json()["features"][0]["assets"]["blue"]["description"]
-        == "30m Cloud free composite of the HLS blue band."
-    )
+    res = await app_client_no_ext.get("/_mgmt/health")
+    pgstac_version = res.json()["pgstac"]["pgstac_version"]
+    if tuple(map(int, pgstac_version.split("."))) < (0, 10, 0):
+        # pgstac < 0.10 hydrates items against the *current* item_assets at read
+        # time, so `blue` is injected into already-ingested items (pgstac#388)
+        assert list(resp.json()["features"][0]["assets"]) == ["red", "blue"]
+        assert (
+            resp.json()["features"][0]["assets"]["blue"]["description"]
+            == "30m Cloud free composite of the HLS blue band."
+        )
+    else:
+        # pgstac >= 0.10 versions base items at ingest: items are not
+        # retro-hydrated when item_assets changes afterwards
+        assert list(resp.json()["features"][0]["assets"]) == ["red"]
