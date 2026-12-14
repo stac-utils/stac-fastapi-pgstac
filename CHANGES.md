@@ -1,5 +1,14 @@
 # Changelog
 
+## [7.4.3](https://github.com/stac-utils/stac-fastapi-pgstac/compare/7.4.2...7.4.3) (2026-12-14)
+
+
+### Bug Fixes
+
+* **catalogs:** enforce catalog scope on item routes and collection PUT ([#489](https://github.com/stac-utils/stac-fastapi-pgstac/issues/489)) ([9411540](https://github.com/stac-utils/stac-fastapi-pgstac/commit/9411540b38934249ab3b843402bc0dff26efb207))
+* **catalogs:** page through a catalog's collection items ([#479](https://github.com/stac-utils/stac-fastapi-pgstac/issues/479)) ([35dcfda](https://github.com/stac-utils/stac-fastapi-pgstac/commit/35dcfda4d81818450ed5bdcd96c478ad02b849d9))
+* **transactions:** validate collection IDs and extensions on PUT and PATCH ([#480](https://github.com/stac-utils/stac-fastapi-pgstac/issues/480)) ([dd27e56](https://github.com/stac-utils/stac-fastapi-pgstac/commit/dd27e5671eacb282dae1ce32f9ad6e09dfe5e954))
+
 ## [7.4.2](https://github.com/stac-utils/stac-fastapi-pgstac/compare/7.4.1...7.4.2) (2026-12-14)
 
 
