@@ -1202,6 +1202,13 @@ async def test_app_transactions_validate_extension(
     resp = await app_client_validate_ext.post("/collections", json=coll)
     assert resp.status_code == 201
 
+    resp = await app_client_validate_ext.patch(
+        f"/collections/{coll['id']}",
+        json=[{"op": "remove", "path": "/attribution"}],
+    )
+    assert resp.status_code == 422
+    assert "STAC Extensions failed validation:" in resp.json()["detail"]
+
     item = load_test_data("test_item.json")
     item["stac_extensions"].append(
         "https://stac-extensions.github.io/attribution/v0.1.0/schema.json",
