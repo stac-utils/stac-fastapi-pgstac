@@ -85,7 +85,8 @@ dev = [
 docs = [
     "black>=23.10.1",
     "mkdocs>=1.4.3",
-    "mkdocs-jupyter>=0.24.5",
+    # soupsieve>=4.0 (CVE-2026-126190) requires Python >=3.11.5
+    "mkdocs-jupyter>=0.24.5; python_full_version >= '3.11.5'",
     "mkdocs-material[imaging]>=9.5",
     "griffe-inherited-docstrings>=1.0.0",
     "mkdocstrings[python]>=0.25.1",
