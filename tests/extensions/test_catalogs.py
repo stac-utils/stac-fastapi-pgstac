@@ -3050,7 +3050,7 @@ async def test_catalog_collection_items_paging(app_client, load_test_data):
     resp = await app_client.get(prev_link["href"])
     assert resp.status_code == 200, resp.text
     assert [f["id"] for f in resp.json()["features"]] == seen[1:2]
-    
+
 
 @pytest.mark.asyncio
 async def test_catalog_keeps_stored_queryables_link(app_client):
