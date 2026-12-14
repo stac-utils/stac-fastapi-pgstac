@@ -1,5 +1,13 @@
 # Changelog
 
+## [7.4.2](https://github.com/stac-utils/stac-fastapi-pgstac/compare/7.4.1...7.4.2) (2026-12-14)
+
+
+### Bug Fixes
+
+* **catalogs:** keep a catalog's stored queryables link ([#478](https://github.com/stac-utils/stac-fastapi-pgstac/issues/478)) ([3eec2b5](https://github.com/stac-utils/stac-fastapi-pgstac/commit/3eec2b5a454255e82eac3efbc381c4e654c919a2))
+* **deps:** upgrade vulnerable opentelemetry-api, soupsieve, and tornado ([#481](https://github.com/stac-utils/stac-fastapi-pgstac/issues/481)) ([b06508f](https://github.com/stac-utils/stac-fastapi-pgstac/commit/b06508f289fec481ab820fc4656f15b2a2404c17))
+
 ## [7.4.1](https://github.com/stac-utils/stac-fastapi-pgstac/compare/7.4.0...7.4.1) (2026-12-13)
 
 
