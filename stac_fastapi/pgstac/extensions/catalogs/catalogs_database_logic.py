@@ -702,10 +702,21 @@ class CatalogsDatabaseLogic:
         if request is None:
             return collection
 
+        # The scoped URL must resolve: the catalog must exist
+        try:
+            await self.find_catalog(catalog_id, request=request)
+        except NotFoundError as e:
+            raise NotFoundError(f"Catalog {catalog_id} not found") from e
+
         try:
             # 1. Fetch existing collection to extract current DAG state
             existing = await self.find_collection(collection_id, request=request)
             parent_ids = existing.get("parent_ids", [])
+            # ... and the collection must be a member of the catalog
+            if catalog_id not in parent_ids:
+                raise NotFoundError(
+                    f"Collection {collection_id} not found in catalog {catalog_id}"
+                )
 
             # 2. Re-inject parent_ids and ensure IDs match
             collection["id"] = collection_id

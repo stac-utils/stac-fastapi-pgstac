@@ -19,6 +19,7 @@ from stac_fastapi_catalogs_extension.client import (
     AsyncCatalogsSearchClient,
 )
 from stac_fastapi_catalogs_extension.types import Children
+from stac_pydantic.links import Relations
 from stac_pydantic.shared import BBox
 from starlette.requests import Request
 from starlette.responses import JSONResponse
@@ -35,7 +36,9 @@ from stac_fastapi.pgstac.extensions.catalogs.catalogs_links import (
     CatalogLinks,
     ChildLinks,
     ScopedCollectionLinks,
+    ScopedItemLinks,
     SubCatalogLinks,
+    merge_stored_links,
 )
 from stac_fastapi.pgstac.models.links import (
     CollectionSearchPagingLinks,
@@ -113,13 +116,16 @@ class CatalogsClient(AsyncBaseCatalogsClient, AsyncCatalogsSearchClient):
             [cast(str, c.get("id")) for c in child_catalogs] if child_catalogs else []
         )
 
-        # Generate links
-        catalog["links"] = await CatalogLinks(
+        # Generate links, then keep the stored ones
+        generated = await CatalogLinks(
             catalog_id=catalog_id,
             request=request,
             parent_ids=parent_ids,
             child_catalog_ids=child_catalog_ids,
-        ).get_links(extra_links=catalog.get("links"))
+        ).get_links()
+        catalog["links"] = merge_stored_links(
+            generated, catalog.get("links"), get_base_url(request)
+        )
 
         # Remove internal metadata before returning
         catalog.pop("parent_ids", None)
@@ -343,6 +349,10 @@ class CatalogsClient(AsyncBaseCatalogsClient, AsyncCatalogsSearchClient):
             else collection,
         )
 
+        # Filter out inferred links before storing, as on create
+        if "links" in collection_dict:
+            collection_dict["links"] = filter_links(collection_dict["links"])
+
         # Execute the state-preserving database update
         updated_collection = await self.database.update_catalog_collection(
             catalog_id=catalog_id,
@@ -350,6 +360,13 @@ class CatalogsClient(AsyncBaseCatalogsClient, AsyncCatalogsSearchClient):
             collection=collection_dict,
             request=request,
         )
+
+        # Generate the scoped links and remove parent_ids, as on GET
+        if request:
+            CatalogsClient._rewrite_collection_links(
+                updated_collection, catalog_id, request
+            )
+        updated_collection.pop("parent_ids", None)
 
         return updated_collection
 
@@ -387,6 +404,9 @@ class CatalogsClient(AsyncBaseCatalogsClient, AsyncCatalogsSearchClient):
         base_url = get_base_url(request).rstrip("/")
         self_href = f"{base_url}{path}"
 
+        # The links stored with the collection (license, via, web map links...)
+        stored_links = collection.get("links")
+
         # For scoped endpoint, generate links pointing to this specific catalog
         collection["links"] = CatalogsClient._generate_base_collection_links(
             collection_id, catalog_id, base_url, self_href
@@ -414,6 +434,11 @@ class CatalogsClient(AsyncBaseCatalogsClient, AsyncCatalogsSearchClient):
         duplicate = scoped_links.link_duplicate()
         if duplicate:
             collection["links"].extend(duplicate)
+
+        # Keep the stored links, as GET /collections/{collection_id} does
+        collection["links"] = merge_stored_links(
+            collection["links"], stored_links, base_url
+        )
 
         # Remove internal metadata
         collection.pop("parent_ids", None)
@@ -449,7 +474,7 @@ class CatalogsClient(AsyncBaseCatalogsClient, AsyncCatalogsSearchClient):
                 "href": base_url,
             },
             {
-                "rel": "http://www.opengis.net/def/rel/ogc/1.0/queryables",
+                "rel": Relations.queryables.value,
                 "type": "application/schema+json",
                 "title": "Queryables",
                 "href": base_url + f"/collections/{collection_id}/queryables",
@@ -616,12 +641,15 @@ class CatalogsClient(AsyncBaseCatalogsClient, AsyncCatalogsSearchClient):
             sub_catalog_id = cast(str, catalog.get("id"))
             parent_ids = catalog.get("parent_ids", [])
 
-            catalog["links"] = await SubCatalogLinks(
+            generated = await SubCatalogLinks(
                 catalog_id=catalog_id,
                 sub_catalog_id=sub_catalog_id,
                 request=request,
                 parent_ids=parent_ids,
-            ).get_links(extra_links=catalog.get("links"))
+            ).get_links()
+            catalog["links"] = merge_stored_links(
+                generated, catalog.get("links"), get_base_url(request)
+            )
 
             catalog.pop("parent_ids", None)
 
@@ -769,6 +797,16 @@ class CatalogsClient(AsyncBaseCatalogsClient, AsyncCatalogsSearchClient):
             await self.database.create_catalog(
                 catalog_dict, refresh=True, request=request
             )
+
+            # Generate links and remove parent_ids, as in Mode B
+            if request:
+                await CatalogsClient._add_catalog_links(
+                    catalog=catalog_dict,
+                    database=self.database,
+                    request=request,
+                )
+            catalog_dict.pop("parent_ids", None)
+
             return JSONResponse(content=catalog_dict, status_code=201)
 
     async def create_catalog_collection(
@@ -840,6 +878,14 @@ class CatalogsClient(AsyncBaseCatalogsClient, AsyncCatalogsSearchClient):
             await self.database.create_collection(
                 collection_dict, refresh=True, request=request
             )
+
+            # Generate the scoped links and remove parent_ids, as in Mode B
+            if request:
+                CatalogsClient._rewrite_collection_links(
+                    collection_dict, catalog_id, request
+                )
+            collection_dict.pop("parent_ids", None)
+
             return JSONResponse(content=collection_dict, status_code=201)
 
     async def get_catalog_collection(
@@ -893,19 +939,19 @@ class CatalogsClient(AsyncBaseCatalogsClient, AsyncCatalogsSearchClient):
 
     @staticmethod
     def _extract_pagination_tokens(links: list[dict]) -> tuple[str | None, str | None]:
-        """Extract next and prev tokens from search links."""
-        next_token = None
-        prev_token = None
+        """Extract next and prev tokens from search links.
+
+        pgstac writes them as `token=next:...` and `token=prev:...`; the prefix
+        is removed, since PagingLinks adds it back.
+        """
+        tokens: dict[str, str | None] = {"next": None, "prev": None}
         for link in links:
-            if link.get("rel") == "next" and "token=" in link.get("href", ""):
-                href = link.get("href", "")
-                if "token=" in href:
-                    next_token = href.split("token=")[1].split("&")[0]
-            elif link.get("rel") == "prev" and "token=" in link.get("href", ""):
-                href = link.get("href", "")
-                if "token=" in href:
-                    prev_token = href.split("token=")[1].split("&")[0]
-        return next_token, prev_token
+            rel = link.get("rel")
+            href = link.get("href", "")
+            if rel in tokens and "token=" in href:
+                token = href.split("token=")[1].split("&")[0]
+                tokens[rel] = token.removeprefix(f"{rel}:")
+        return tokens["next"], tokens["prev"]
 
     async def get_catalog_collection_items(
         self,
@@ -943,6 +989,11 @@ class CatalogsClient(AsyncBaseCatalogsClient, AsyncCatalogsSearchClient):
                 "numberMatched": 0,
                 "numberReturned": 0,
             }
+
+        # The scoped URL must resolve: catalog exists and collection is a member
+        await self.database.get_catalog_collection(
+            catalog_id=catalog_id, collection_id=collection_id, request=request
+        )
 
         # Check if limit is in query params
         if request and not limit:
@@ -1014,6 +1065,11 @@ class CatalogsClient(AsyncBaseCatalogsClient, AsyncCatalogsSearchClient):
 
         item_collection["links"] = links
 
+        # Scoped links for each item, as for a single item
+        await CatalogsClient._add_scoped_item_links(
+            item_collection.get("features") or [], catalog_id, collection_id, request
+        )
+
         return cast(ItemCollection, item_collection)
 
     async def get_catalog_collection_item(
@@ -1036,13 +1092,39 @@ class CatalogsClient(AsyncBaseCatalogsClient, AsyncCatalogsSearchClient):
         Returns:
             JSONResponse containing the item.
         """
+        # The scoped URL must resolve: catalog exists and collection is a member
+        await self.database.get_catalog_collection(
+            catalog_id=catalog_id, collection_id=collection_id, request=request
+        )
         item = await self.database.get_catalog_collection_item(
             catalog_id=catalog_id,
             collection_id=collection_id,
             item_id=item_id,
             request=request,
         )
+        if request:
+            await CatalogsClient._add_scoped_item_links(
+                [item], catalog_id, collection_id, request
+            )
         return JSONResponse(content=item)
+
+    @staticmethod
+    async def _add_scoped_item_links(
+        items: list[dict], catalog_id: str, collection_id: str, request: Request
+    ) -> None:
+        """Generate the scoped links of each item, then keep its stored links."""
+        base_url = get_base_url(request)
+        for item in items:
+            item_id = item.get("id")
+            if not item_id:
+                continue
+            generated = await ScopedItemLinks(
+                catalog_id=catalog_id,
+                collection_id=collection_id,
+                item_id=item_id,
+                request=request,
+            ).get_links()
+            item["links"] = merge_stored_links(generated, item.get("links"), base_url)
 
     async def get_catalog_children(
         self,
@@ -1093,14 +1175,17 @@ class CatalogsClient(AsyncBaseCatalogsClient, AsyncCatalogsSearchClient):
                 )  # Default to Catalog if not specified
                 parent_ids = child.get("parent_ids", [])
 
-                # Generate inferred links using ChildLinks
-                child["links"] = await ChildLinks(
+                # Generate inferred links using ChildLinks, then keep the stored ones
+                generated = await ChildLinks(
                     catalog_id=catalog_id,
                     child_id=child_id,
                     child_type=child_type,
                     request=request,
                     parent_ids=parent_ids,
-                ).get_links(extra_links=child.get("links"))
+                ).get_links()
+                child["links"] = merge_stored_links(
+                    generated, child.get("links"), get_base_url(request)
+                )
 
                 # Remove internal metadata
                 child.pop("parent_ids", None)

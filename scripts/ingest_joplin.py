@@ -24,11 +24,11 @@ if not app_host:
 
 def post_or_put(url: str, data: dict):
     """Post or put data to url."""
-    r = requests.post(url, json=data)
+    r = requests.post(url, json=data, timeout=30)
     if r.status_code == 409:
         new_url = url + f"/{data['id']}"
         # Exists, so update
-        r = requests.put(new_url, json=data)
+        r = requests.put(new_url, json=data, timeout=30)
         # Unchanged may throw a 404
         if not r.status_code == 404:
             r.raise_for_status()

@@ -1,5 +1,21 @@
 # Changelog
 
+## [7.4.2](https://github.com/stac-utils/stac-fastapi-pgstac/compare/7.4.1...7.4.2) (2026-12-14)
+
+
+### Bug Fixes
+
+* **catalogs:** keep a catalog's stored queryables link ([#478](https://github.com/stac-utils/stac-fastapi-pgstac/issues/478)) ([3eec2b5](https://github.com/stac-utils/stac-fastapi-pgstac/commit/3eec2b5a454255e82eac3efbc381c4e654c919a2))
+* **deps:** upgrade vulnerable opentelemetry-api, soupsieve, and tornado ([#481](https://github.com/stac-utils/stac-fastapi-pgstac/issues/481)) ([b06508f](https://github.com/stac-utils/stac-fastapi-pgstac/commit/b06508f289fec481ab820fc4656f15b2a2404c17))
+
+## [7.4.1](https://github.com/stac-utils/stac-fastapi-pgstac/compare/7.4.0...7.4.1) (2026-12-13)
+
+
+### Bug Fixes
+
+* **catalogs:** keep stored links and generate scoped links in every catalog-scoped response ([#474](https://github.com/stac-utils/stac-fastapi-pgstac/issues/474)) ([32a3464](https://github.com/stac-utils/stac-fastapi-pgstac/commit/32a34641a8b11fb6dc69aa39047cb566c352cb8f))
+* **docker:** harden Dockerfile and Dockerfile.tests ([#470](https://github.com/stac-utils/stac-fastapi-pgstac/issues/470)) ([2251539](https://github.com/stac-utils/stac-fastapi-pgstac/commit/22515390a775d5306dd34d3f959a94060f2e9b33))
+
 ## [7.4.0](https://github.com/stac-utils/stac-fastapi-pgstac/compare/7.3.0...7.4.0) (2026-11-24)
 
 
