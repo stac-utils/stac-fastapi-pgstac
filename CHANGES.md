@@ -1,10 +1,85 @@
 # Changelog
 
-## [Unreleased]
+## [7.4.3](https://github.com/stac-utils/stac-fastapi-pgstac/compare/7.4.2...7.4.3) (2026-12-14)
+
+
+### Bug Fixes
+
+* **catalogs:** enforce catalog scope on item routes and collection PUT ([#489](https://github.com/stac-utils/stac-fastapi-pgstac/issues/489)) ([9411540](https://github.com/stac-utils/stac-fastapi-pgstac/commit/9411540b38934249ab3b843402bc0dff26efb207))
+* **catalogs:** page through a catalog's collection items ([#479](https://github.com/stac-utils/stac-fastapi-pgstac/issues/479)) ([35dcfda](https://github.com/stac-utils/stac-fastapi-pgstac/commit/35dcfda4d81818450ed5bdcd96c478ad02b849d9))
+* **transactions:** validate collection IDs and extensions on PUT and PATCH ([#480](https://github.com/stac-utils/stac-fastapi-pgstac/issues/480)) ([dd27e56](https://github.com/stac-utils/stac-fastapi-pgstac/commit/dd27e5671eacb282dae1ce32f9ad6e09dfe5e954))
+
+## [7.4.2](https://github.com/stac-utils/stac-fastapi-pgstac/compare/7.4.1...7.4.2) (2026-12-14)
+
+
+### Bug Fixes
+
+* **catalogs:** keep a catalog's stored queryables link ([#478](https://github.com/stac-utils/stac-fastapi-pgstac/issues/478)) ([3eec2b5](https://github.com/stac-utils/stac-fastapi-pgstac/commit/3eec2b5a454255e82eac3efbc381c4e654c919a2))
+* **deps:** upgrade vulnerable opentelemetry-api, soupsieve, and tornado ([#481](https://github.com/stac-utils/stac-fastapi-pgstac/issues/481)) ([b06508f](https://github.com/stac-utils/stac-fastapi-pgstac/commit/b06508f289fec481ab820fc4656f15b2a2404c17))
+
+## [7.4.1](https://github.com/stac-utils/stac-fastapi-pgstac/compare/7.4.0...7.4.1) (2026-12-13)
+
+
+### Bug Fixes
+
+* **catalogs:** keep stored links and generate scoped links in every catalog-scoped response ([#474](https://github.com/stac-utils/stac-fastapi-pgstac/issues/474)) ([32a3464](https://github.com/stac-utils/stac-fastapi-pgstac/commit/32a34641a8b11fb6dc69aa39047cb566c352cb8f))
+* **docker:** harden Dockerfile and Dockerfile.tests ([#470](https://github.com/stac-utils/stac-fastapi-pgstac/issues/470)) ([2251539](https://github.com/stac-utils/stac-fastapi-pgstac/commit/22515390a775d5306dd34d3f959a94060f2e9b33))
+
+## [7.4.0](https://github.com/stac-utils/stac-fastapi-pgstac/compare/7.3.0...7.4.0) (2026-11-24)
+
+
+### Features
+
+* catalogs scoped search ([#463](https://github.com/stac-utils/stac-fastapi-pgstac/issues/463)) ([6d7ce5c](https://github.com/stac-utils/stac-fastapi-pgstac/commit/6d7ce5c2fe806f82ac9874b48a6f2103601492ea))
+
+## [7.3.0](https://github.com/stac-utils/stac-fastapi-pgstac/compare/7.2.2...7.3.0) (2026-11-19)
+
+
+### Features
+
+* upgrade catalogs extension to 1.1.0 ([#458](https://github.com/stac-utils/stac-fastapi-pgstac/issues/458)) ([b6617c4](https://github.com/stac-utils/stac-fastapi-pgstac/commit/b6617c455cfe4b3a0bceb120857a240b72448592))
+
+## [7.2.2](https://github.com/stac-utils/stac-fastapi-pgstac/compare/7.2.1...7.2.2) (2026-11-12)
+
+
+### Bug Fixes
+
+* **docker:** remove pip from the runtime image ([#449](https://github.com/stac-utils/stac-fastapi-pgstac/issues/449)) ([ebd74b6](https://github.com/stac-utils/stac-fastapi-pgstac/commit/ebd74b6656d03849f3364c53501d432dbbdd64c7))
+
+## [7.2.1] - 2026-01-02
+
+### Fixed
+
+- Advertise the CQL2 conformance classes supported by pgstac (`advanced-comparison-operators`, `case-insensitive-comparison`, `accent-insensitive-comparison` and `property-property`) in `conformsTo`, so clients such as STAC Browser can discover them. ([#442](https://github.com/stac-utils/stac-fastapi-pgstac/pull/442))
+
+## [7.2.0] - 2026-10-26
+
+### Changed
+
+- Support stac-fastapi-catalogs-extension 1.0.0: add the required `parent` link to `/catalogs/{catalog_id}/children`, pass collection-search parameters through `/catalogs/{catalog_id}/collections`, and update catalogs conformance URIs to v1.0.0. **breaking change** for the `catalogs` extra
+- Support the `type` parameter on `/catalogs/{catalog_id}/children` to return only Catalogs or only Collections, as advertised by the Children `type-filter` conformance class.
+
+### Fixed
+
+- Return `400` instead of `500` for a malformed or non-boolean CQL2 `filter` on `GET /search`, `GET /collections`, `GET /collections/{collection_id}/items` and `GET /catalogs/{catalog_id}/collections`.
+
+## [7.1.0] - 2026-10-06
+
+### Changed
+
+- Support pgstac 0.10: API hydration uses the per-item base item pgstac returns as `pgstac:base_item`. `pgstac:base_item` is now a reserved key, dropped from submitted items. Supported pgstac is `>=0.9.2,<0.11`. ([#433](https://github.com/stac-utils/stac-fastapi-pgstac/pull/433))
+- Test against pgstac 0.9.12 and 0.10.0 (dev-only pypgstac pin `>=0.10,<0.11`). ([#433](https://github.com/stac-utils/stac-fastapi-pgstac/pull/433))
+
+### Fixed
+
+- Collection search `previous` links drop `offset=0`, like `next` links. ([#433](https://github.com/stac-utils/stac-fastapi-pgstac/pull/433))
+- Docs badge in the README points at the `deploy_mkdocs.yml` workflow. ([#434](https://github.com/stac-utils/stac-fastapi-pgstac/pull/434))
+
+## [7.0.0] - 2026-09-15
 
 ### Added
 
-- `ENABLE_METRICS` setting to expose an optional Prometheus metrics endpoint at `/_mgmt/metrics`, backed by `stac-fastapi-api`'s `add_metrics` support ([#958](https://github.com/stac-utils/stac-fastapi/pull/958)). Requires the new `metrics` optional extra (`pip install "stac-fastapi.pgstac[metrics]"`).
+- `ENABLE_METRICS` setting to expose an optional Prometheus metrics endpoint at `/_mgmt/metrics`, backed by `stac-fastapi-api`'s `add_metrics` support ([#958](https://github.com/stac-utils/stac-fastapi/pull/958)). Requires the new `metrics` optional extra (`pip install "stac-fastapi-pgstac[metrics]"`).  ([#423](https://github.com/stac-utils/stac-fastapi-pgstac/pull/423))
 
 ### Changed 
 
@@ -12,6 +87,14 @@
 - Remove deprecated `POSTGRES_*` environment variable support from `PostgresSettings`.
 - Remove deprecated `host_reader` and `host_writer` attributes from `PostgresSettings`.
 - Removed `shapely` from dev dependencies
+- Update Dockerfile to use `uv.lock` file for dependency management
+
+## [6.4.1] - 2026-09-15
+
+### Fixed
+
+- Fix `GET /collections` returning a 500 error when the `query` parameter is used: the injected `type = Collection` constraint is now merged into whichever of `query`/`filter` the client supplied, since pgstac rejects a `query` + `filter` payload ([#427](https://github.com/stac-utils/stac-fastapi-pgstac/pull/427)) [backport from 7.0]
+- Return `400` instead of a pgstac error when `query` and `filter` are used together in `GET /collections` requests ([#427](https://github.com/stac-utils/stac-fastapi-pgstac/pull/427)) [backport from 7.0]
 
 ## [6.4.0] - 2026-09-04
 
@@ -643,7 +726,10 @@ As a part of this release, this repository was extracted from the main
 
 - First PyPi release!
 
-[Unreleased]: <https://github.com/stac-utils/stac-fastapi-pgstac/compare/6.4.0..main>
+[7.2.0]: <https://github.com/stac-utils/stac-fastapi-pgstac/compare/7.1.0..7.2.0>
+[7.1.0]: <https://github.com/stac-utils/stac-fastapi-pgstac/compare/7.0.0..7.1.0>
+[7.0.0]: <https://github.com/stac-utils/stac-fastapi-pgstac/compare/6.4.1..7.0.0>
+[6.4.1]: <https://github.com/stac-utils/stac-fastapi-pgstac/compare/6.4.0..6.4.1>
 [6.4.0]: <https://github.com/stac-utils/stac-fastapi-pgstac/compare/6.3.1..6.4.0>
 [6.3.1]: <https://github.com/stac-utils/stac-fastapi-pgstac/compare/6.3.0..6.3.1>
 [6.3.0]: <https://github.com/stac-utils/stac-fastapi-pgstac/compare/6.2.2..6.3.0>

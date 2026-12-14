@@ -12,8 +12,14 @@ updates:
   - package-ecosystem: uv
     directory: "/"
     schedule:
-      interval: weekly
+      interval: monthly
+    cooldown:
+      default-days: 7
+    allow:
+    # Include transitive dependencies (e.g. brotli): the Docker image installs uv.lock as is.
+    - dependency-type: "all"
     groups:
       all:
         patterns:
         - "*"
+      # No security-updates group: while a grouped security PR is open, Dependabot defers fixes for packages not already in it.

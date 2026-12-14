@@ -56,11 +56,8 @@ from stac_fastapi.pgstac.config import PostgresSettings, Settings
 from stac_fastapi.pgstac.core import CoreCrudClient, health_check
 from stac_fastapi.pgstac.db import close_db_connection, connect_to_db
 from stac_fastapi.pgstac.extensions import FreeTextExtension, QueryExtension
-from stac_fastapi.pgstac.extensions.catalogs.catalogs_client import CatalogsClient
-from stac_fastapi.pgstac.extensions.catalogs.catalogs_database_logic import (
-    CatalogsDatabaseLogic,
-)
 from stac_fastapi.pgstac.extensions.filter import FiltersClient
+from stac_fastapi.pgstac.models.extensions import Extensions
 from stac_fastapi.pgstac.transactions import BulkTransactionsClient, TransactionsClient
 from stac_fastapi.pgstac.types.search import PgstacSearch
 
@@ -86,6 +83,7 @@ def database(postgresql_proc):
 @pytest.fixture(
     params=[
         "0.9.12",
+        "0.10.0",
     ],
 )
 def pgstac(request, database):
@@ -142,29 +140,13 @@ def api_client(request):
         BulkTransactionExtension(client=BulkTransactionsClient()),
     ]
 
-    # Add catalogs extension if available
-    catalogs_client = None
+    # Add catalogs extensions through the same path instantiate_api uses
+    extensions = Extensions(settings=api_settings)
     if CatalogsExtension is not None:
-        catalogs_client = CatalogsClient(database=CatalogsDatabaseLogic())
-
-        # Register the read-only catalogs extension
-        catalogs_extension = CatalogsExtension(
-            client=catalogs_client,
-            settings={"enable_response_models": api_settings.enable_response_models},
+        api_settings.enable_catalogs_extension = True
+        api_settings.enable_transactions_extensions = (
+            CatalogsTransactionExtension is not None
         )
-        application_extensions.append(catalogs_extension)
-
-    # Add catalogs transaction extension if available
-    if CatalogsTransactionExtension is not None:
-        if catalogs_client is None:
-            catalogs_client = CatalogsClient(database=CatalogsDatabaseLogic())
-
-        # Register the transaction extension
-        catalogs_transaction_extension = CatalogsTransactionExtension(
-            client=catalogs_client,
-            settings={"enable_response_models": api_settings.enable_response_models},
-        )
-        application_extensions.append(catalogs_transaction_extension)
 
     search_extensions = [
         QueryExtension(),
@@ -214,10 +196,23 @@ def api_client(request):
         search_extensions, base_model=PgstacSearch
     )
 
+    core_client = CoreCrudClient(pgstac_search_model=search_post_request_model)
+
+    # Add the catalogs extensions through the same path instantiate_api uses:
+    # catalog_search runs first and constructs the shared CatalogsClient with
+    # the core client, `catalog` then reuses it for the catalog routes.
+    if CatalogsExtension is not None:
+        application_extensions.extend(
+            extensions.catalog_search(
+                core_client, search_get_request_model, search_post_request_model
+            )
+        )
+        application_extensions.extend(extensions.catalog)
+
     api = StacApi(
         settings=api_settings,
         extensions=application_extensions,
-        client=CoreCrudClient(pgstac_search_model=search_post_request_model),
+        client=core_client,
         items_get_request_model=items_get_request_model,
         search_get_request_model=search_get_request_model,
         search_post_request_model=search_post_request_model,

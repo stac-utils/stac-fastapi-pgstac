@@ -11,7 +11,8 @@ env:
 
 jobs:
   test:
-    runs-on: ubuntu-latest
+    # ubuntu-latest is mid-migration to 26.04; pin for deterministic runs
+    runs-on: ubuntu-26.04
     strategy:
       matrix:
         python-version: ['3.11', '3.12', '3.13', '3.14']
@@ -23,7 +24,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v6
 
       - name: Install uv
-        uses: astral-sh/setup-uv@20cfd1bf945f4377ade1205e4dbc17946fc9a30d # v10.0.1
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
         with:
           version: "0.9.*" 
           enable-cache: true
@@ -39,8 +40,18 @@ jobs:
           uv run pre-commit run --all-files
           uv run --with mypy --with types-attrs mypy -p stac_fastapi
 
-      - name: install lib postgres
-        uses: nyurik/action-setup-postgis@228cfe4dd41aad01801a0bdc767040e5024fff1d # v2
+      # Install PostgreSQL and PostGIS together from PGDG so their versions
+      # always match (required since the CVE-2026-6460 extension rebuilds).
+      # pytest-postgresql finds `pg_ctl` through `pg_config` on PATH.
+      - name: Install PostgreSQL and PostGIS
+        env:
+          PG_MAJOR: "16"
+        run: |
+          curl -fsSL https://www.postgresql.org/media/keys/ACCC4CF8.asc | sudo gpg --dearmor --yes -o /usr/share/keyrings/postgresql.gpg
+          echo "deb [signed-by=/usr/share/keyrings/postgresql.gpg] https://apt.postgresql.org/pub/repos/apt/ $(lsb_release -cs)-pgdg main" | sudo tee /etc/apt/sources.list.d/pgdg.list >/dev/null
+          sudo apt-get update
+          sudo apt-get install -y "postgresql-${PG_MAJOR}" "postgresql-${PG_MAJOR}-postgis-3"
+          echo "/usr/lib/postgresql/${PG_MAJOR}/bin" >> "$GITHUB_PATH"
 
       - name: Run test suite
         run: uv run pytest --cov stac_fastapi.pgstac --cov-report xml --cov-report term-missing
@@ -49,7 +60,7 @@ jobs:
     runs-on: ubuntu-latest
     services:
       pgstac:
-        image: ghcr.io/stac-utils/pgstac:v0.9.11
+        image: ghcr.io/stac-utils/pgstac:v0.10.0
         env:
           POSTGRES_USER: username
           POSTGRES_PASSWORD: password
@@ -71,7 +82,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v6
 
       - name: Install uv
-        uses: astral-sh/setup-uv@20cfd1bf945f4377ade1205e4dbc17946fc9a30d # v10.0.1
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
         with:
           version: "0.9.*" 
           enable-cache: true
@@ -103,7 +114,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v6
 
       - name: Install uv
-        uses: astral-sh/setup-uv@20cfd1bf945f4377ade1205e4dbc17946fc9a30d # v10.0.1
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
         with:
           version: "0.9.*" 
           enable-cache: true

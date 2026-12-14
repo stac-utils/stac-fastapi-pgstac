@@ -9,12 +9,25 @@ from buildpg import render
 from fastapi import HTTPException
 from stac_fastapi.types.errors import NotFoundError
 from stac_fastapi.types.requests import get_base_url
+from stac_fastapi.types.search import BaseSearchPostRequest
 from stac_fastapi.types.stac import ItemCollection
-from stac_fastapi_catalogs_extension.client import AsyncBaseCatalogsClient
+from stac_fastapi_catalogs_extension import (
+    CATALOGS_CORE_CONFORMANCE,
+)
+from stac_fastapi_catalogs_extension.client import (
+    AsyncBaseCatalogsClient,
+    AsyncCatalogsSearchClient,
+)
 from stac_fastapi_catalogs_extension.types import Children
+from stac_pydantic.links import Relations
+from stac_pydantic.shared import BBox
 from starlette.requests import Request
 from starlette.responses import JSONResponse
 
+from stac_fastapi.pgstac.core import (
+    CoreCrudClient,
+    clean_collection_search_args,
+)
 from stac_fastapi.pgstac.extensions.catalogs.catalogs_database_logic import (
     CatalogsDatabaseLogic,
     _parse_pagination_token,
@@ -23,14 +36,18 @@ from stac_fastapi.pgstac.extensions.catalogs.catalogs_links import (
     CatalogLinks,
     ChildLinks,
     ScopedCollectionLinks,
+    ScopedItemLinks,
     SubCatalogLinks,
+    merge_stored_links,
 )
 from stac_fastapi.pgstac.models.links import (
     CollectionSearchPagingLinks,
     ItemCollectionLinks,
     PagingLinks,
+    SearchLinks,
     filter_links,
 )
+from stac_fastapi.pgstac.types.search import PgstacSearch
 
 
 def _remove_null_titles(obj: Any) -> Any:
@@ -51,14 +68,18 @@ logger = logging.getLogger(__name__)
 
 
 @attr.s
-class CatalogsClient(AsyncBaseCatalogsClient):
+class CatalogsClient(AsyncBaseCatalogsClient, AsyncCatalogsSearchClient):
     """Catalogs client implementation for pgstac.
 
     This client implements the AsyncBaseCatalogsClient interface and delegates
-    to the database layer for all catalog operations.
+    to the database layer for all catalog operations. It also implements
+    AsyncCatalogsSearchClient when a `core_client` is supplied, enabling the
+    catalog-scoped item search routes.
     """
 
     database: CatalogsDatabaseLogic = attr.ib()
+    scoped_conformance_classes: list[str] = attr.ib(factory=list, kw_only=True)
+    core_client: CoreCrudClient | None = attr.ib(default=None, kw_only=True)
 
     @staticmethod
     async def _add_catalog_links(
@@ -95,13 +116,16 @@ class CatalogsClient(AsyncBaseCatalogsClient):
             [cast(str, c.get("id")) for c in child_catalogs] if child_catalogs else []
         )
 
-        # Generate links
-        catalog["links"] = await CatalogLinks(
+        # Generate links, then keep the stored ones
+        generated = await CatalogLinks(
             catalog_id=catalog_id,
             request=request,
             parent_ids=parent_ids,
             child_catalog_ids=child_catalog_ids,
-        ).get_links(extra_links=catalog.get("links"))
+        ).get_links()
+        catalog["links"] = merge_stored_links(
+            generated, catalog.get("links"), get_base_url(request)
+        )
 
         # Remove internal metadata before returning
         catalog.pop("parent_ids", None)
@@ -325,6 +349,10 @@ class CatalogsClient(AsyncBaseCatalogsClient):
             else collection,
         )
 
+        # Filter out inferred links before storing, as on create
+        if "links" in collection_dict:
+            collection_dict["links"] = filter_links(collection_dict["links"])
+
         # Execute the state-preserving database update
         updated_collection = await self.database.update_catalog_collection(
             catalog_id=catalog_id,
@@ -332,6 +360,13 @@ class CatalogsClient(AsyncBaseCatalogsClient):
             collection=collection_dict,
             request=request,
         )
+
+        # Generate the scoped links and remove parent_ids, as on GET
+        if request:
+            CatalogsClient._rewrite_collection_links(
+                updated_collection, catalog_id, request
+            )
+        updated_collection.pop("parent_ids", None)
 
         return updated_collection
 
@@ -356,6 +391,7 @@ class CatalogsClient(AsyncBaseCatalogsClient):
         """Rewrite collection links for scoped context."""
         collection_id = collection.get("id")
         if not collection_id:
+            collection.pop("parent_ids", None)
             return
 
         parent_ids = collection.get("parent_ids", [])
@@ -367,6 +403,9 @@ class CatalogsClient(AsyncBaseCatalogsClient):
 
         base_url = get_base_url(request).rstrip("/")
         self_href = f"{base_url}{path}"
+
+        # The links stored with the collection (license, via, web map links...)
+        stored_links = collection.get("links")
 
         # For scoped endpoint, generate links pointing to this specific catalog
         collection["links"] = CatalogsClient._generate_base_collection_links(
@@ -395,6 +434,11 @@ class CatalogsClient(AsyncBaseCatalogsClient):
         duplicate = scoped_links.link_duplicate()
         if duplicate:
             collection["links"].extend(duplicate)
+
+        # Keep the stored links, as GET /collections/{collection_id} does
+        collection["links"] = merge_stored_links(
+            collection["links"], stored_links, base_url
+        )
 
         # Remove internal metadata
         collection.pop("parent_ids", None)
@@ -430,16 +474,10 @@ class CatalogsClient(AsyncBaseCatalogsClient):
                 "href": base_url,
             },
             {
-                "rel": "http://www.opengis.net/def/rel/ogc/1.0/queryables",
+                "rel": Relations.queryables.value,
                 "type": "application/schema+json",
                 "title": "Queryables",
                 "href": base_url + f"/collections/{collection_id}/queryables",
-            },
-            {
-                "rel": "http://www.opengis.net/def/rel/ogc/1.0/sortables",
-                "type": "application/schema+json",
-                "title": "Sortables",
-                "href": base_url + f"/collections/{collection_id}/sortables",
             },
         ]
 
@@ -512,21 +550,50 @@ class CatalogsClient(AsyncBaseCatalogsClient):
         limit: int | None = None,
         token: str | None = None,
         request: Request | None = None,
+        bbox: list[float] | None = None,
+        datetime: str | None = None,
+        fields: list[str] | None = None,
+        sortby: list[str] | None = None,
+        q: list[str] | None = None,
+        filter_expr: str | None = None,
+        filter_lang: str | None = None,
         **kwargs,
     ) -> JSONResponse:
         """Get collections linked to a catalog.
+
+        The collection search parameters are only bound when the extension is
+        given a `catalog_collections_get_request_model` that includes them.
 
         Args:
             catalog_id: The ID of the catalog.
             limit: The maximum number of collections to return.
             token: The pagination token.
             request: The FastAPI request object.
+            bbox: Bounding box matching the collection spatial extents.
+            datetime: Datetime matching the collection temporal extents.
+            fields: Fields extension include/exclude list.
+            sortby: Sort extension fields, prefixed with `+` or `-`.
+            q: Free text search terms.
+            filter_expr: CQL2 filter expression.
+            filter_lang: CQL2 encoding of `filter_expr`.
             **kwargs: Additional keyword arguments.
 
         Returns:
             Collections object containing collections list, total count, and pagination info.
         """
         limit, token = CatalogsClient._extract_limit_and_token(limit, token, request)
+
+        search = clean_collection_search_args(
+            base_args={"bbox": bbox},
+            datetime=datetime,
+            fields=fields,
+            sortby=sortby,
+            q=q,
+            filter_query=filter_expr,
+            filter_lang=filter_lang,
+        )
+        # Only passed when used, so subclasses without a `search` parameter keep working
+        search_kwargs: dict[str, Any] = {"search": search} if search else {}
 
         (
             collections_list,
@@ -537,6 +604,7 @@ class CatalogsClient(AsyncBaseCatalogsClient):
             limit=limit,
             token=token,
             request=request,
+            **search_kwargs,
         )
 
         offset: int = _parse_pagination_token(token)
@@ -573,12 +641,15 @@ class CatalogsClient(AsyncBaseCatalogsClient):
             sub_catalog_id = cast(str, catalog.get("id"))
             parent_ids = catalog.get("parent_ids", [])
 
-            catalog["links"] = await SubCatalogLinks(
+            generated = await SubCatalogLinks(
                 catalog_id=catalog_id,
                 sub_catalog_id=sub_catalog_id,
                 request=request,
                 parent_ids=parent_ids,
-            ).get_links(extra_links=catalog.get("links"))
+            ).get_links()
+            catalog["links"] = merge_stored_links(
+                generated, catalog.get("links"), get_base_url(request)
+            )
 
             catalog.pop("parent_ids", None)
 
@@ -726,6 +797,16 @@ class CatalogsClient(AsyncBaseCatalogsClient):
             await self.database.create_catalog(
                 catalog_dict, refresh=True, request=request
             )
+
+            # Generate links and remove parent_ids, as in Mode B
+            if request:
+                await CatalogsClient._add_catalog_links(
+                    catalog=catalog_dict,
+                    database=self.database,
+                    request=request,
+                )
+            catalog_dict.pop("parent_ids", None)
+
             return JSONResponse(content=catalog_dict, status_code=201)
 
     async def create_catalog_collection(
@@ -797,6 +878,14 @@ class CatalogsClient(AsyncBaseCatalogsClient):
             await self.database.create_collection(
                 collection_dict, refresh=True, request=request
             )
+
+            # Generate the scoped links and remove parent_ids, as in Mode B
+            if request:
+                CatalogsClient._rewrite_collection_links(
+                    collection_dict, catalog_id, request
+                )
+            collection_dict.pop("parent_ids", None)
+
             return JSONResponse(content=collection_dict, status_code=201)
 
     async def get_catalog_collection(
@@ -850,19 +939,19 @@ class CatalogsClient(AsyncBaseCatalogsClient):
 
     @staticmethod
     def _extract_pagination_tokens(links: list[dict]) -> tuple[str | None, str | None]:
-        """Extract next and prev tokens from search links."""
-        next_token = None
-        prev_token = None
+        """Extract next and prev tokens from search links.
+
+        pgstac writes them as `token=next:...` and `token=prev:...`; the prefix
+        is removed, since PagingLinks adds it back.
+        """
+        tokens: dict[str, str | None] = {"next": None, "prev": None}
         for link in links:
-            if link.get("rel") == "next" and "token=" in link.get("href", ""):
-                href = link.get("href", "")
-                if "token=" in href:
-                    next_token = href.split("token=")[1].split("&")[0]
-            elif link.get("rel") == "prev" and "token=" in link.get("href", ""):
-                href = link.get("href", "")
-                if "token=" in href:
-                    prev_token = href.split("token=")[1].split("&")[0]
-        return next_token, prev_token
+            rel = link.get("rel")
+            href = link.get("href", "")
+            if rel in tokens and "token=" in href:
+                token = href.split("token=")[1].split("&")[0]
+                tokens[rel] = token.removeprefix(f"{rel}:")
+        return tokens["next"], tokens["prev"]
 
     async def get_catalog_collection_items(
         self,
@@ -871,6 +960,8 @@ class CatalogsClient(AsyncBaseCatalogsClient):
         limit: int | None = None,
         token: str | None = None,
         request: Request | None = None,
+        bbox: list[float] | None = None,
+        datetime: str | None = None,
         **kwargs,
     ) -> ItemCollection:
         """Get items from a collection in a catalog.
@@ -883,6 +974,8 @@ class CatalogsClient(AsyncBaseCatalogsClient):
             limit: The maximum number of items to return.
             token: The pagination token.
             request: The FastAPI request object.
+            bbox: Bounding box to filter items.
+            datetime: Datetime to filter items.
             **kwargs: Additional keyword arguments.
 
         Returns:
@@ -896,6 +989,11 @@ class CatalogsClient(AsyncBaseCatalogsClient):
                 "numberMatched": 0,
                 "numberReturned": 0,
             }
+
+        # The scoped URL must resolve: catalog exists and collection is a member
+        await self.database.get_catalog_collection(
+            catalog_id=catalog_id, collection_id=collection_id, request=request
+        )
 
         # Check if limit is in query params
         if request and not limit:
@@ -914,8 +1012,13 @@ class CatalogsClient(AsyncBaseCatalogsClient):
             "limit": limit,
         }
 
-        if token:
-            search_query["token"] = token
+        for key, value in (
+            ("token", token),
+            ("bbox", bbox),
+            ("datetime", datetime),
+        ):
+            if value:
+                search_query[key] = value
 
         # Execute search and get full item collection with links
         async with request.app.state.get_connection(request, "r") as conn:
@@ -962,6 +1065,11 @@ class CatalogsClient(AsyncBaseCatalogsClient):
 
         item_collection["links"] = links
 
+        # Scoped links for each item, as for a single item
+        await CatalogsClient._add_scoped_item_links(
+            item_collection.get("features") or [], catalog_id, collection_id, request
+        )
+
         return cast(ItemCollection, item_collection)
 
     async def get_catalog_collection_item(
@@ -984,13 +1092,39 @@ class CatalogsClient(AsyncBaseCatalogsClient):
         Returns:
             JSONResponse containing the item.
         """
+        # The scoped URL must resolve: catalog exists and collection is a member
+        await self.database.get_catalog_collection(
+            catalog_id=catalog_id, collection_id=collection_id, request=request
+        )
         item = await self.database.get_catalog_collection_item(
             catalog_id=catalog_id,
             collection_id=collection_id,
             item_id=item_id,
             request=request,
         )
+        if request:
+            await CatalogsClient._add_scoped_item_links(
+                [item], catalog_id, collection_id, request
+            )
         return JSONResponse(content=item)
+
+    @staticmethod
+    async def _add_scoped_item_links(
+        items: list[dict], catalog_id: str, collection_id: str, request: Request
+    ) -> None:
+        """Generate the scoped links of each item, then keep its stored links."""
+        base_url = get_base_url(request)
+        for item in items:
+            item_id = item.get("id")
+            if not item_id:
+                continue
+            generated = await ScopedItemLinks(
+                catalog_id=catalog_id,
+                collection_id=collection_id,
+                item_id=item_id,
+                request=request,
+            ).get_links()
+            item["links"] = merge_stored_links(generated, item.get("links"), base_url)
 
     async def get_catalog_children(
         self,
@@ -998,6 +1132,7 @@ class CatalogsClient(AsyncBaseCatalogsClient):
         limit: int | None = None,
         token: str | None = None,
         request: Request | None = None,
+        type: str | None = None,
         **kwargs,
     ) -> Children:
         """Get all children (catalogs and collections) of a catalog.
@@ -1007,6 +1142,7 @@ class CatalogsClient(AsyncBaseCatalogsClient):
             limit: The maximum number of children to return.
             token: The pagination token.
             request: The FastAPI request object.
+            type: Only return children of this type, `Catalog` or `Collection`.
             **kwargs: Additional keyword arguments.
 
         Returns:
@@ -1020,11 +1156,14 @@ class CatalogsClient(AsyncBaseCatalogsClient):
 
         logger.info(f"get_catalog_children called with limit={limit}, token={token}")
         limit = limit or 10
+        # Only passed when used, so subclasses without a `child_type` parameter keep working
+        type_kwargs: dict[str, Any] = {"child_type": type} if type else {}
         children_list, total_hits, _ = await self.database.get_catalog_children(
             catalog_id=catalog_id,
             limit=limit,
             token=token,
             request=request,
+            **type_kwargs,
         )
 
         # Generate links dynamically for each child in scoped context
@@ -1036,38 +1175,26 @@ class CatalogsClient(AsyncBaseCatalogsClient):
                 )  # Default to Catalog if not specified
                 parent_ids = child.get("parent_ids", [])
 
-                # Generate inferred links using ChildLinks
-                child["links"] = await ChildLinks(
+                # Generate inferred links using ChildLinks, then keep the stored ones
+                generated = await ChildLinks(
                     catalog_id=catalog_id,
                     child_id=child_id,
                     child_type=child_type,
                     request=request,
                     parent_ids=parent_ids,
-                ).get_links(extra_links=child.get("links"))
+                ).get_links()
+                child["links"] = merge_stored_links(
+                    generated, child.get("links"), get_base_url(request)
+                )
 
                 # Remove internal metadata
                 child.pop("parent_ids", None)
 
-        # Generate pagination links - always generate from scratch based on offset
-        # Don't rely on database's next_token as it may have empty body
-        links = []
-        if request:
-            offset: int = _parse_pagination_token(token)
-
-            # Check if there are more results
-            next_token_to_use = None
-            if total_hits and offset + len(children_list) < total_hits:
-                # There are more results, generate next link
-                next_offset = offset + len(children_list)
-                next_token_to_use = {
-                    "rel": "next",
-                    "type": "application/json",
-                    "body": {"offset": next_offset},
-                }
-
-            links = await CollectionSearchPagingLinks(
-                request=request, next=next_token_to_use, prev=None
-            ).get_links()
+        # Children v1.0.0 requires root, parent and self links on the response
+        offset: int = _parse_pagination_token(token)
+        links = await CatalogsClient._build_response_links(
+            catalog_id, offset, len(children_list), total_hits, request
+        )
 
         return Children(
             children=children_list or [],
@@ -1078,8 +1205,13 @@ class CatalogsClient(AsyncBaseCatalogsClient):
 
     async def get_catalog_conformance(
         self, catalog_id: str, request: Request | None = None, **kwargs
-    ) -> JSONResponse:
+    ) -> dict[str, Any]:
         """Get conformance classes for a catalog.
+
+        Returns a dict rather than a Response so the extension merges in the
+        conformance classes registered on `app.state.catalogs_conformance_classes`
+        (core, marker, and transaction classes when the transaction extension is
+        registered).
 
         Args:
             catalog_id: The ID of the catalog.
@@ -1087,7 +1219,7 @@ class CatalogsClient(AsyncBaseCatalogsClient):
             **kwargs: Additional keyword arguments.
 
         Returns:
-            JSONResponse containing conformance classes.
+            Dictionary containing conformance classes.
 
         Raises:
             NotFoundError: If the catalog does not exist.
@@ -1096,16 +1228,12 @@ class CatalogsClient(AsyncBaseCatalogsClient):
         if request:
             await self.database.find_catalog(catalog_id, request=request)
 
-        return JSONResponse(
-            content={
-                "conformsTo": [
-                    "https://api.stacspec.org/v1.0.0/core",
-                    "https://api.stacspec.org/v1.0.0-rc.1/multi-tenant-catalogs",
-                    "https://api.stacspec.org/v1.0.0-rc.1/multi-tenant-catalogs/transaction",
-                    "https://api.stacspec.org/v1.0.0-rc.2/children",
-                ]
-            }
-        )
+        return {
+            "conformsTo": [
+                *CATALOGS_CORE_CONFORMANCE,
+                *self.scoped_conformance_classes,
+            ]
+        }
 
     async def get_catalog_queryables(
         self, catalog_id: str, request: Request | None = None, **kwargs
@@ -1151,4 +1279,189 @@ class CatalogsClient(AsyncBaseCatalogsClient):
             catalog_id=catalog_id,
             sub_catalog_id=sub_catalog_id,
             request=request,
+        )
+
+    async def get_all_descendant_collections(
+        self, catalog_id: str, request: Request | None = None, **kwargs
+    ) -> list[str]:
+        """Return all collection ids in a catalog's descendant tree.
+
+        Args:
+            catalog_id: The ID of the catalog to traverse.
+            request: The FastAPI request object.
+            **kwargs: Additional keyword arguments.
+
+        Returns:
+            List of all descendant collection IDs.
+
+        Raises:
+            NotFoundError: If the catalog does not exist.
+        """
+        return await self.database.get_all_descendant_collection_ids(
+            catalog_id, request=request
+        )
+
+    async def _bounded_collections(
+        self,
+        catalog_id: str,
+        requested: list[str] | None,
+        request: Request | None,
+    ) -> list[str]:
+        """Intersect requested collections with the catalog's descendants.
+
+        Args:
+            catalog_id: The ID of the catalog bounding the search.
+            requested: Collection IDs the caller asked for, or None/empty to
+                mean the catalog's full scope (matching /search semantics).
+            request: The FastAPI request object.
+
+        Returns:
+            The collection IDs to search within the catalog's scope. An empty
+            list means the request can match nothing inside this catalog.
+
+        Raises:
+            NotFoundError: If the catalog does not exist.
+        """
+        allowed = await self.get_all_descendant_collections(catalog_id, request=request)
+        if not requested:
+            return allowed
+        return list(set(requested) & set(allowed))
+
+    async def _empty_scoped_result(self, request: Request | None) -> ItemCollection:
+        """Return an empty ItemCollection for a search scoped to nothing."""
+        links: list[dict[str, Any]] = []
+        if request is not None:
+            search_links = SearchLinks(request=request)
+            links = await search_links.get_links()
+            for link in links:
+                if link.get("rel") == "self":
+                    link["href"] = search_links.url
+        return ItemCollection(type="FeatureCollection", features=[], links=links)
+
+    @staticmethod
+    def _scoped_self_link(
+        result: ItemCollection | JSONResponse, request: Request | None
+    ) -> ItemCollection | JSONResponse:
+        """Rewrite the `self` link to the scoped search URL.
+
+        The delegated core search builds its self link against the global
+        `/search` route; scoped results should point at the route that
+        produced them.
+        """
+        if request is None:
+            return result
+        self_url = SearchLinks(request=request).url
+        if isinstance(result, JSONResponse):
+            payload = json.loads(bytes(result.body))
+            for link in payload.get("links", []):
+                if link.get("rel") == "self":
+                    link["href"] = self_url
+            return JSONResponse(payload)
+        for link in result.get("links", []):
+            if link.get("rel") == "self":
+                link["href"] = self_url
+        return result
+
+    async def catalog_search_get(
+        self,
+        catalog_id: str,
+        collections: list[str] | None = None,
+        ids: list[str] | None = None,
+        bbox: BBox | None = None,
+        intersects: str | None = None,
+        datetime: str | None = None,
+        limit: int | None = None,
+        token: str | None = None,
+        request: Request | None = None,
+        **kwargs,
+    ) -> ItemCollection | JSONResponse:
+        """Search items within a catalog and its descendants (GET).
+
+        Args:
+            catalog_id: The ID of the catalog to search within.
+            collections: List of collection IDs to search within.
+            ids: List of item IDs to search for.
+            bbox: Bounding box to search within.
+            intersects: GeoJSON geometry to search within.
+            datetime: Datetime range to search within.
+            limit: Maximum number of results to return.
+            token: Pagination token.
+            request: The FastAPI request object.
+            **kwargs: Search extension parameters (filter, sortby, fields, ...).
+
+        Returns:
+            ItemCollection with matching items. When the `collections` filter
+            resolves to nothing inside the catalog's scope, the result is an
+            empty ItemCollection rather than an error.
+
+        Raises:
+            NotFoundError: If the catalog does not exist.
+            HTTPException: 500 if the client has no core_client configured.
+        """
+        if self.core_client is None:
+            raise HTTPException(
+                status_code=500,
+                detail="Catalog search is not configured (missing core_client).",
+            )
+        collections = await self._bounded_collections(catalog_id, collections, request)
+        if not collections:
+            # An empty scope must not reach the core client: get_search strips
+            # empty lists, which would turn this into an unbounded /search.
+            return await self._empty_scoped_result(request)
+        return self._scoped_self_link(
+            await self.core_client.get_search(
+                collections=collections,
+                ids=ids,
+                bbox=bbox,
+                intersects=intersects,
+                datetime=datetime,
+                limit=limit,
+                token=token,
+                request=cast(Request, request),
+                **kwargs,
+            ),
+            request,
+        )
+
+    async def catalog_search_post(
+        self,
+        catalog_id: str,
+        search_request: BaseSearchPostRequest,
+        request: Request | None = None,
+        **kwargs,
+    ) -> ItemCollection | JSONResponse:
+        """Search items within a catalog and its descendants (POST).
+
+        Args:
+            catalog_id: The ID of the catalog to search within.
+            search_request: The search request parameters.
+            request: The FastAPI request object.
+            **kwargs: Additional keyword arguments.
+
+        Returns:
+            ItemCollection with matching items. When the `collections` filter
+            resolves to nothing inside the catalog's scope, the result is an
+            empty ItemCollection rather than an error.
+
+        Raises:
+            NotFoundError: If the catalog does not exist.
+            HTTPException: 500 if the client has no core_client configured.
+        """
+        if self.core_client is None:
+            raise HTTPException(
+                status_code=500,
+                detail="Catalog search is not configured (missing core_client).",
+            )
+        search_request.collections = await self._bounded_collections(
+            catalog_id, search_request.collections, request
+        )
+        if not search_request.collections:
+            return await self._empty_scoped_result(request)
+        return self._scoped_self_link(
+            await self.core_client.post_search(
+                search_request=cast(PgstacSearch, search_request),
+                request=cast(Request, request),
+                **kwargs,
+            ),
+            request,
         )

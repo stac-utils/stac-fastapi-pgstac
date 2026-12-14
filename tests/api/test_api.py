@@ -1,9 +1,9 @@
+import json
 import os
 from datetime import datetime, timedelta
 from typing import Any, Callable, Coroutine, Dict, List, Optional, TypeVar
 from urllib.parse import quote_plus
 
-import orjson
 import pytest
 from brotli_asgi import BrotliMiddleware
 from fastapi import Request
@@ -232,7 +232,7 @@ async def test_app_query_extension(load_test_data, app_client, load_test_collect
     resp_json = resp.json()
     assert len(resp_json["features"]) == 1
 
-    params["query"] = quote_plus(orjson.dumps(params["query"]))
+    params["query"] = quote_plus(json.dumps(params["query"]))
     resp = await app_client.get("/search", params=params)
     assert resp.status_code == 200
     resp_json = resp.json()
@@ -324,7 +324,7 @@ async def test_app_query_extension_neq(load_test_data, app_client, load_test_col
     resp_json = resp.json()
     assert len(resp_json["features"]) == 0
 
-    params["query"] = quote_plus(orjson.dumps(params["query"]))
+    params["query"] = quote_plus(json.dumps(params["query"]))
     resp = await app_client.get("/search", params=params)
     assert resp.status_code == 200
     resp_json = resp.json()
@@ -494,7 +494,7 @@ async def test_search_point_intersects(load_test_data, app_client, load_test_col
     resp_json = resp.json()
     assert len(resp_json["features"]) == 1
 
-    params["intersects"] = orjson.dumps(params["intersects"]).decode("utf-8")
+    params["intersects"] = json.dumps(params["intersects"])
     resp = await app_client.get("/search", params=params)
     assert resp.status_code == 200
     resp_json = resp.json()
@@ -674,6 +674,106 @@ async def test_get_collections_search(
     )
     assert resp.json()["collections"][1]["id"] == load_test_collection["id"]
     assert resp.json()["collections"][0]["id"] == load_test2_collection.id
+
+
+@pytest.mark.asyncio
+async def test_get_collections_uses_clean_search_args_override(
+    app_client, load_test_collection, monkeypatch
+):
+    """Test that a `_clean_search_args` override still applies to `GET /collections`."""
+    original = CoreCrudClient._clean_search_args
+    calls = []
+
+    def tracking_clean_search_args(self, base_args, **kwargs):
+        calls.append(kwargs)
+        return original(self, base_args, **kwargs)
+
+    monkeypatch.setattr(CoreCrudClient, "_clean_search_args", tracking_clean_search_args)
+
+    resp = await app_client.get("/collections", params={"sortby": "title"})
+    assert resp.status_code == 200
+    assert len(calls) == 1
+    assert calls[0]["sortby"] == ["title"]
+
+
+def test_clean_search_args_positional_arguments():
+    """Test that subclasses can still pass `_clean_search_args` arguments positionally."""
+    clean = CoreCrudClient()._clean_search_args({}, None, "2020-01-01T00:00:00Z")
+    assert clean == {"datetime": "2020-01-01T00:00:00Z"}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("path", ["/search", "/collections"])
+@pytest.mark.parametrize(
+    "params",
+    [
+        {"filter": "title = ", "filter-lang": "cql2-text"},
+        {"filter": "notapredicate", "filter-lang": "cql2-text"},
+        {"filter": "{not json", "filter-lang": "cql2-json"},
+        {"filter": '{"property": "title"}', "filter-lang": "cql2-json"},
+    ],
+)
+async def test_get_invalid_filter(app_client, path, params):
+    """Test that a malformed or non-boolean filter returns 400 on GET routes."""
+    resp = await app_client.get(path, params=params)
+    assert resp.status_code == 400
+
+
+@pytest.mark.asyncio
+async def test_get_collections_search_query(
+    app_client, load_test_collection, load_test2_collection
+):
+    # the backend injects a `type = Collection` constraint on /collections; when
+    # the client uses the legacy `query` parameter it must be merged into `query`
+    # since pgstac rejects a `query` + `filter` payload
+    query = quote_plus(json.dumps({"id": {"eq": load_test_collection["id"]}}))
+    resp = await app_client.get("/collections", params={"query": query})
+    assert resp.status_code == 200
+    collections = resp.json()["collections"]
+    assert len(collections) == 1
+    assert collections[0]["id"] == load_test_collection["id"]
+    assert collections[0]["type"] == "Collection"
+
+    # catalogs are still excluded even when a `query` would match them
+    resp = await app_client.post(
+        "/catalogs",
+        json={
+            "id": "test-catalog-query",
+            "type": "Catalog",
+            "description": "catalog that should never appear in /collections",
+            "stac_version": "1.0.0",
+            "links": [],
+        },
+    )
+    assert resp.status_code == 201
+    query = quote_plus(json.dumps({"id": {"eq": "test-catalog-query"}}))
+    resp = await app_client.get("/collections", params={"query": query})
+    assert resp.status_code == 200
+    assert len(resp.json()["collections"]) == 0
+
+    # the cql2 `filter` parameter still works through the AND-wrapped path
+    cql2_filter = json.dumps(
+        {"op": "=", "args": [{"property": "id"}, load_test2_collection.id]}
+    )
+    resp = await app_client.get(
+        "/collections",
+        params={"filter-lang": "cql2-json", "filter": cql2_filter},
+    )
+    assert resp.status_code == 200
+    collections = resp.json()["collections"]
+    assert len(collections) == 1
+    assert collections[0]["id"] == load_test2_collection.id
+
+    # sending `query` and `filter` together is a client error
+    resp = await app_client.get(
+        "/collections",
+        params={
+            "query": query,
+            "filter-lang": "cql2-json",
+            "filter": cql2_filter,
+        },
+    )
+    assert resp.status_code == 400
 
 
 @pytest.mark.asyncio
@@ -1101,6 +1201,13 @@ async def test_app_transactions_validate_extension(
     coll["attribution"] = "something"
     resp = await app_client_validate_ext.post("/collections", json=coll)
     assert resp.status_code == 201
+
+    resp = await app_client_validate_ext.patch(
+        f"/collections/{coll['id']}",
+        json=[{"op": "remove", "path": "/attribution"}],
+    )
+    assert resp.status_code == 422
+    assert "STAC Extensions failed validation:" in resp.json()["detail"]
 
     item = load_test_data("test_item.json")
     item["stac_extensions"].append(

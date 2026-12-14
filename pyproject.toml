@@ -33,7 +33,6 @@ classifiers = [
 dynamic = ["version"]
 dependencies = [
     "attrs",
-    "orjson",
     "pydantic>=2.4,<3.0",
     "pydantic-settings>=2.7,<3.0",
     "stac-fastapi-api>=7.0,<8.0",
@@ -41,6 +40,8 @@ dependencies = [
     "stac-fastapi-types>=7.0,<8.0",
     "asyncpg",
     "buildpg",
+    # Pin transitive brotli dep to avoid Node2Shell CVE-2026-111497
+    "brotli>=1.2.1",
     "brotli_asgi",
     "cql2>=0.3.6",
     "hydraters>=0.1.3",
@@ -56,7 +57,7 @@ server  = [
     "uvicorn[standard]==0.38.0"
 ]
 catalogs = [
-    "stac-fastapi-catalogs-extension==0.4.0",
+    "stac-fastapi-catalogs-extension>=1.1.0,<2.0",
 ]
 metrics = [
     "stac-fastapi-api[metrics]",
@@ -70,19 +71,22 @@ dev = [
         "mirakuru>=2.0,<3.0",
         "pytest",
         "pytest-cov",
-        "pytest-asyncio>=0.17,<1.3",
-        "pypgstac>=0.9,<0.10",
+        "pytest-asyncio>=1.5,<2",
+        # tests only: ships the migrations to install every pgstac in the test matrix
+        "pypgstac>=0.10,<0.11",
         "requests",
-        "stac-fastapi-catalogs-extension==0.4.0",
+        "stac-fastapi-catalogs-extension>=1.1.0,<2.0",
         "stac-fastapi-api[metrics]",
         "httpx",
         "psycopg[pool,binary]==3.2.*",
         "pre-commit",
+        "pytest-xdist>=3.6",
 ]
 docs = [
     "black>=23.10.1",
     "mkdocs>=1.4.3",
-    "mkdocs-jupyter>=0.24.5",
+    # soupsieve>=4.0 (CVE-2026-126190) requires Python >=3.11.5
+    "mkdocs-jupyter>=0.24.5; python_full_version >= '3.11.5'",
     "mkdocs-material[imaging]>=9.5",
     "griffe-inherited-docstrings>=1.0.0",
     "mkdocstrings[python]>=0.25.1",
@@ -111,7 +115,7 @@ publish-url = "https://test.pypi.org/legacy/"
 explicit = true
 
 [tool.pytest.ini_options]
-addopts = "-sv"
+addopts = "-sv -n auto"
 testpaths = [
     "tests"
 ]
@@ -147,7 +151,7 @@ ignore = [
 ]
 
 [tool.bumpversion]
-current_version = "6.4.0"
+current_version = "7.4.3"
 parse = """(?x)
     (?P<major>\\d+)\\.
     (?P<minor>\\d+)\\.
@@ -182,3 +186,8 @@ replace = "{new_version}"
 filename = "stac_fastapi/pgstac/version.py"
 search = '__version__ = "{current_version}"'
 replace = '__version__ = "{new_version}"'
+
+[[tool.bumpversion.files]]
+filename = ".release-please-manifest.json"
+search = '".": "{current_version}"'
+replace = '".": "{new_version}"'

@@ -1,10 +1,60 @@
 """Link helpers for catalogs."""
 
+from typing import Any
+from urllib.parse import urljoin
+
 import attr
 from stac_pydantic.links import Relations
 from stac_pydantic.shared import MimeTypes
 
-from stac_fastapi.pgstac.models.links import BaseLinks
+from stac_fastapi.pgstac.models.links import INFERRED_LINK_RELS, BaseLinks
+
+# Rels that catalog-scoped responses generate from `parent_ids` (the poly-hierarchy),
+# see the Link Relations section of https://github.com/StacLabs/multi-tenant-catalogs
+STRUCTURAL_LINK_RELS = ("related", "canonical", "duplicate")
+
+
+def merge_stored_links(
+    generated_links: list[dict[str, Any]],
+    stored_links: list[dict[str, Any]] | None,
+    base_url: str,
+) -> list[dict[str, Any]]:
+    """Return the generated links of a catalog-scoped response, then the stored ones.
+
+    Used by every catalog-scoped route, so stored links get the same treatment
+    everywhere. Relative hrefs are resolved against the base URL. A stored link
+    is dropped when:
+
+    - its rel is one the server infers (self, parent, root, items...);
+    - its rel is queryables and a queryables link was generated: a collection
+      gets one, a catalog has none generated and keeps its stored one;
+    - its rel is structural (`related`, `canonical`, `duplicate`) and it points
+      into this API's `/catalogs/` tree, or its rel is `duplicate`: those are
+      generated from `parent_ids`, so a stored one can only be a copy of an
+      earlier response, possibly stale, and would also bypass
+      `catalogs_hide_alternate_parents`. A stored `related` or `canonical` link
+      to another site is kept;
+    - a link with the same rel and href was generated.
+    """
+    base = base_url.rstrip("/")
+    generated = {(link.get("rel"), link.get("href")) for link in generated_links}
+    dropped_rels = {*INFERRED_LINK_RELS, "duplicate"}
+    if any(link.get("rel") == Relations.queryables.value for link in generated_links):
+        dropped_rels.add(Relations.queryables.value)
+    kept = []
+    for link in stored_links or []:
+        if not isinstance(link, dict) or not link.get("href"):
+            continue
+        rel = link.get("rel")
+        if rel in dropped_rels:
+            continue
+        href = urljoin(f"{base}/", str(link["href"]))
+        if rel in STRUCTURAL_LINK_RELS and href.startswith(f"{base}/catalogs/"):
+            continue
+        if (rel, href) in generated:
+            continue
+        kept.append({**link, "href": href})
+    return [*generated_links, *kept]
 
 
 @attr.s
@@ -189,6 +239,22 @@ class ChildLinks(BaseLinks):
             "rel": Relations.root.value,
             "type": MimeTypes.json.value,
             "href": self.base_url,
+        }
+
+    def link_queryables(self) -> dict | None:
+        """Return the queryables link of a child collection.
+
+        Returns:
+            A link dict pointing to /collections/{collectionId}/queryables, as
+            the scoped collection endpoint gives it, or None for a catalog.
+        """
+        if self.child_type == "Catalog":
+            return None
+        return {
+            "rel": Relations.queryables.value,
+            "type": MimeTypes.jsonschema.value,
+            "title": "Queryables",
+            "href": self.resolve(f"collections/{self.child_id}/queryables"),
         }
 
     def link_related(self) -> list[dict] | None:
@@ -462,3 +528,51 @@ class ScopedCollectionLinks(BaseLinks):
                     }
                 )
         return duplicate_links if duplicate_links else None
+
+
+@attr.s
+class ScopedItemLinks(BaseLinks):
+    """Create inferred links for an item in a scoped catalog context.
+
+    Generates self, parent, collection and root links for an item accessed
+    through /catalogs/{catalogId}/collections/{collectionId}/items/{itemId}, so
+    clients stay within the catalog they browse.
+
+    Attributes:
+        catalog_id: The ID of the catalog (current context).
+        collection_id: The ID of the collection.
+        item_id: The ID of the item.
+    """
+
+    catalog_id: str = attr.ib()
+    collection_id: str = attr.ib()
+    item_id: str = attr.ib()
+
+    def scoped_collection_link(self, rel: str) -> dict:
+        """Return a link to the collection in the scoped context."""
+        return {
+            "rel": rel,
+            "type": MimeTypes.json.value,
+            "href": self.resolve(
+                f"catalogs/{self.catalog_id}/collections/{self.collection_id}"
+            ),
+        }
+
+    def link_self(self) -> dict:
+        """Return the self link pointing to the scoped item."""
+        return {
+            "rel": Relations.self.value,
+            "type": MimeTypes.geojson.value,
+            "href": self.resolve(
+                f"catalogs/{self.catalog_id}/collections/{self.collection_id}"
+                f"/items/{self.item_id}"
+            ),
+        }
+
+    def link_parent(self) -> dict:
+        """Create the `parent` link pointing to the scoped collection."""
+        return self.scoped_collection_link(Relations.parent.value)
+
+    def link_collection(self) -> dict:
+        """Create the `collection` link pointing to the scoped collection."""
+        return self.scoped_collection_link(Relations.collection.value)
