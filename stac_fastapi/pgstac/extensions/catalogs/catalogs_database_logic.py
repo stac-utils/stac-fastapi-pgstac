@@ -294,7 +294,10 @@ class CatalogsDatabaseLogic:
     async def delete_catalog(
         self, catalog_id: str, refresh: bool = False, request: Any = None
     ) -> None:
-        """Delete a catalog.
+        """Delete a catalog and unlink its children.
+
+        Per spec: Children are never deleted. Those with no other parents after
+        unlinking MUST be automatically adopted by the Root Catalog.
 
         Args:
             catalog_id: The catalog ID to delete.
@@ -305,8 +308,36 @@ class CatalogsDatabaseLogic:
             return
 
         try:
-            async with request.app.state.get_connection(request, "w") as conn:
+            async with (
+                request.app.state.get_connection(request, "w") as conn,
+                conn.transaction(),
+            ):
+                # Run catalog deletes one at a time: concurrent ones updating
+                # the same children could deadlock
+                await conn.execute(
+                    """
+                    SELECT pg_advisory_xact_lock(hashtext('stac_fastapi.delete_catalog'));
+                    """
+                )
                 await dbfunc(conn, "delete_collection", catalog_id)
+                # `POST /collections` can store `parent_ids` as a plain string,
+                # which the jsonb `-` operator rejects
+                q, p = render(
+                    """
+                    UPDATE collections
+                    SET content = jsonb_set(
+                        content,
+                        '{parent_ids}',
+                        CASE jsonb_typeof(content->'parent_ids')
+                            WHEN 'string' THEN '[]'::jsonb
+                            ELSE (content->'parent_ids') - :id::text
+                        END
+                    )
+                    WHERE content->'parent_ids' ? :id::text;
+                    """,
+                    id=catalog_id,
+                )
+                await conn.execute(q, *p)
             logger.info(f"Successfully deleted catalog {catalog_id}")
         except Exception as e:
             logger.error(f"Error deleting catalog {catalog_id}: {e}", exc_info=True)
