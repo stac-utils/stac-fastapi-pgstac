@@ -2734,6 +2734,136 @@ async def test_catalog_search_invalid_datetime(app_client):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "params",
+    [
+        {"filter": "title = ", "filter-lang": "cql2-text"},
+        {"filter": "notapredicate", "filter-lang": "cql2-text"},
+        {"filter": "{not json", "filter-lang": "cql2-json"},
+        {"filter": '{"property": "title"}', "filter-lang": "cql2-json"},
+    ],
+)
+async def test_catalog_search_empty_scope_validates_get_params(app_client, params):
+    """GET scoped search validates filter/search params on an empty catalog scope."""
+    catalog = await create_catalog(app_client, "search-empty-invalid-get")
+    resp = await app_client.get(f"/catalogs/{catalog['id']}/search", params=params)
+    assert resp.status_code == 400, resp.text
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "payload",
+    [
+        {"filter": {"property": "title"}, "filter-lang": "cql2-json"},
+        {"filter": "title = ", "filter-lang": "cql2-text"},
+        {
+            "query": {"eo:cloud_cover": {"lt": 10}},
+            "filter": {"op": "=", "args": [{"property": "id"}, "x"]},
+            "filter-lang": "cql2-json",
+        },
+    ],
+)
+async def test_catalog_search_empty_scope_validates_post_payload(app_client, payload):
+    """POST scoped search still validates payload when catalog scope is empty."""
+    catalog = await create_catalog(app_client, "search-empty-invalid-post")
+    resp = await app_client.post(f"/catalogs/{catalog['id']}/search", json=payload)
+    assert resp.status_code in (400, 422), resp.text
+
+
+@pytest.mark.asyncio
+async def test_catalog_search_out_of_scope_collection_still_validates(
+    app_client, load_test_data
+):
+    """Out-of-scope collection intersection validates params instead of skipping."""
+    catalog = await create_scoped_search_tree(app_client, load_test_data)
+    resp = await app_client.get(
+        f"/catalogs/{catalog['id']}/search",
+        params={
+            "collections": "search-outside",
+            "filter": "notapredicate",
+            "filter-lang": "cql2-text",
+        },
+    )
+    assert resp.status_code == 400, resp.text
+
+
+@pytest.mark.asyncio
+async def test_catalog_search_empty_scope_validation_unit(monkeypatch):
+    """Empty-scope GET/POST validate via CoreCrudClient without querying pgstac."""
+    import json
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    from fastapi import HTTPException
+
+    from stac_fastapi.pgstac.core import CoreCrudClient
+    from stac_fastapi.pgstac.extensions.catalogs.catalogs_client import CatalogsClient
+    from stac_fastapi.pgstac.types.search import PgstacSearch
+
+    class _PostModel(PgstacSearch):
+        filter: object | None = None
+        filter_lang: str | None = None
+
+    core_client = CoreCrudClient(pgstac_search_model=_PostModel)
+    search_base_mock = AsyncMock(
+        return_value={"features": [{"id": "leaked"}], "links": []}
+    )
+    monkeypatch.setattr(core_client, "_search_base", search_base_mock)
+
+    db = SimpleNamespace(get_all_descendant_collection_ids=AsyncMock(return_value=[]))
+    client = CatalogsClient(database=db, core_client=core_client)
+
+    for kwargs in (
+        {"filter_expr": "notapredicate", "filter_lang": "cql2-text"},
+        {"filter_expr": '{"property": "title"}', "filter_lang": "cql2-json"},
+        {
+            "query": '{"cloud": 1}',
+            "filter_expr": '{"op": "=", "args": [{"property": "id"}, "x"]}',
+            "filter_lang": "cql2-json",
+        },
+    ):
+        with pytest.raises(HTTPException) as exc_get:
+            await client.catalog_search_get("empty-cat", request=None, **kwargs)
+        assert exc_get.value.status_code == 400
+
+    with pytest.raises(json.JSONDecodeError):
+        await client.catalog_search_get("empty-cat", query="{bad json", request=None)
+
+    with pytest.raises(HTTPException) as exc_post:
+        await client.catalog_search_post(
+            "empty-cat",
+            search_request=_PostModel(
+                filter={"property": "title"}, filter_lang="cql2-json"
+            ),
+            request=None,
+        )
+    assert exc_post.value.status_code == 400
+
+    # Non-empty catalog with disjoint requested collection also validates cleanly.
+    db_with_col = SimpleNamespace(
+        get_all_descendant_collection_ids=AsyncMock(return_value=["in-scope"])
+    )
+    scoped_client = CatalogsClient(database=db_with_col, core_client=core_client)
+    with pytest.raises(HTTPException) as exc_disjoint:
+        await scoped_client.catalog_search_get(
+            "scoped-cat",
+            collections=["outside"],
+            filter_expr="notapredicate",
+            filter_lang="cql2-text",
+            request=None,
+        )
+    assert exc_disjoint.value.status_code == 400
+
+    empty_get = await client.catalog_search_get("empty-cat", request=None)
+    empty_post = await client.catalog_search_post(
+        "empty-cat", search_request=_PostModel(), request=None
+    )
+    assert empty_get["features"] == []
+    assert empty_post["features"] == []
+    search_base_mock.assert_not_awaited()
+
+
+@pytest.mark.asyncio
 async def test_catalog_search_conformance(app_client):
     """Scoped search conformance classes are advertised at both levels."""
     catalog = await create_catalog(app_client, "search-conformance")

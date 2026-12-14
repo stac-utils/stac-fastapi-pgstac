@@ -1405,8 +1405,20 @@ class CatalogsClient(AsyncBaseCatalogsClient, AsyncCatalogsSearchClient):
             )
         collections = await self._bounded_collections(catalog_id, collections, request)
         if not collections:
-            # An empty scope must not reach the core client: get_search strips
-            # empty lists, which would turn this into an unbounded /search.
+            # Validate search params even when scope is empty; do not hit core
+            # _search_base directly because clean_search_args strips empty
+            # collections lists, which would turn this into an unbounded /search.
+            if hasattr(self.core_client, "_build_get_search_request"):
+                self.core_client._build_get_search_request(
+                    collections=collections,
+                    ids=ids,
+                    bbox=bbox,
+                    intersects=intersects,
+                    datetime=datetime,
+                    limit=limit,
+                    token=token,
+                    **kwargs,
+                )
             return await self._empty_scoped_result(request)
         return self._scoped_self_link(
             await self.core_client.get_search(
@@ -1456,6 +1468,8 @@ class CatalogsClient(AsyncBaseCatalogsClient, AsyncCatalogsSearchClient):
             catalog_id, search_request.collections, request
         )
         if not search_request.collections:
+            if hasattr(self.core_client, "_validate_post_search_request"):
+                self.core_client._validate_post_search_request(search_request)
             return await self._empty_scoped_result(request)
         return self._scoped_self_link(
             await self.core_client.post_search(
