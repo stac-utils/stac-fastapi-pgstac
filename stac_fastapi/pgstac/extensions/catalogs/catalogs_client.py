@@ -36,13 +36,13 @@ from stac_fastapi.pgstac.extensions.catalogs.catalogs_links import (
     CatalogLinks,
     ChildLinks,
     ScopedCollectionLinks,
+    ScopedItemCollectionLinks,
     ScopedItemLinks,
     SubCatalogLinks,
     merge_stored_links,
 )
 from stac_fastapi.pgstac.models.links import (
     CollectionSearchPagingLinks,
-    ItemCollectionLinks,
     PagingLinks,
     SearchLinks,
     filter_links,
@@ -1038,30 +1038,26 @@ class CatalogsClient(AsyncBaseCatalogsClient, AsyncCatalogsSearchClient):
         extra_links = item_collection.get("links", [])
         next_token, prev_token = CatalogsClient._extract_pagination_tokens(extra_links)
 
-        # Generate pagination links for the scoped endpoint
-        pagination_links = await PagingLinks(
-            request=request,
-            next=next_token,
-            prev=prev_token,
+        # Generate the page links scoped to the catalog. PagingLinks also
+        # emits self/root links (from the request URL), so keep only its
+        # pagination rels to avoid duplicates
+        links = await ScopedItemCollectionLinks(
+            catalog_id=catalog_id, collection_id=collection_id, request=request
         ).get_links()
+        links.extend(
+            link
+            for link in await PagingLinks(
+                request=request,
+                next=next_token,
+                prev=prev_token,
+            ).get_links()
+            if link["rel"] in (Relations.next.value, Relations.previous.value)
+        )
 
-        # Generate other links using ItemCollectionLinks
-        links = await ItemCollectionLinks(
-            collection_id=collection_id, request=request
-        ).get_links(extra_links=[])
-
-        # Rewrite self link to point to scoped endpoint
-        base_url = get_base_url(request).rstrip("/")
-        for link in links:
-            if link.get("rel") == "self":
-                link["href"] = (
-                    f"{base_url}/catalogs/{catalog_id}/collections/{collection_id}/items"
-                )
-                if limit != 10:  # Only add limit if it's not the default
+        if limit != 10:  # Only add limit if it's not the default
+            for link in links:
+                if link.get("rel") == "self":
                     link["href"] += f"?limit={limit}"
-
-        # Combine pagination links with other links
-        links.extend(pagination_links)
 
         item_collection["links"] = links
 
