@@ -3097,6 +3097,56 @@ async def test_catalog_scoped_routes_enforce_membership(app_client, load_test_da
 
 
 @pytest.mark.asyncio
+async def test_global_writes_cannot_forge_parent_ids(app_client, load_test_data):
+    """Global /collections and /catalogs writes cannot forge or wipe membership (#484)."""
+    await create_catalog(app_client, "real-catalog")
+    collection = await create_catalog_collection(
+        app_client, "real-catalog", "member-collection"
+    )
+    collection_id = collection["id"]
+
+    # POST /catalogs rejects client-supplied parent_ids
+    resp = await app_client.post(
+        "/catalogs",
+        json={
+            "id": "forged-catalog",
+            "type": "Catalog",
+            "description": "forged membership",
+            "stac_version": "1.0.0",
+            "links": [],
+            "parent_ids": ["real-catalog"],
+        },
+    )
+    assert resp.status_code == 400, resp.text
+
+    # PUT /collections rejects client-supplied parent_ids
+    forged = dict(collection)
+    forged["parent_ids"] = ["forged-catalog"]
+    resp = await app_client.put(f"/collections/{collection_id}", json=forged)
+    assert resp.status_code == 400, resp.text
+
+    # PUT /collections without parent_ids preserves the stored membership
+    resp = await app_client.get(f"/collections/{collection_id}")
+    assert resp.status_code == 200, resp.text
+    col = resp.json()
+    col["description"] = "updated via global PUT"
+    resp = await app_client.put(f"/collections/{collection_id}", json=col)
+    assert resp.status_code == 200, resp.text
+
+    # PATCH attempts on parent_ids are ignored, not stored
+    resp = await app_client.patch(
+        f"/collections/{collection_id}",
+        json=[{"op": "replace", "path": "/parent_ids", "value": ["forged-catalog"]}],
+    )
+    assert resp.status_code == 200, resp.text
+
+    # the collection is still only a member of real-catalog
+    resp = await app_client.get("/catalogs/real-catalog/children")
+    assert resp.status_code == 200, resp.text
+    assert [child["id"] for child in resp.json()["children"]] == [collection_id]
+
+
+@pytest.mark.asyncio
 async def test_catalog_collection_items_paging(app_client, load_test_data):
     """The next and prev links of a catalog's collection items lead to the pages."""
     catalog = await create_catalog(app_client, "items-paging-catalog")
