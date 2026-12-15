@@ -313,7 +313,10 @@ class CoreCrudClient(AsyncBaseCoreClient):
 
         # same as in `clean_search_args`, for `POST /search` which skips it
         if (filter_expr := getattr(search_request, "filter_expr", None)) is not None:
-            search_request.filter_expr = replace_boolean_literals(filter_expr)
+            # `filter_expr` is added to the model by the filter extension
+            search_request.filter_expr = replace_boolean_literals(  # type: ignore [attr-defined]
+                filter_expr
+            )
 
         search_request_json = search_request.model_dump_json(
             exclude_none=True, by_alias=True
