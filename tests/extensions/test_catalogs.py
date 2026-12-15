@@ -1585,9 +1585,13 @@ async def test_delete_catalog_unlinks_children(app_client, load_test_data):
         "/catalogs/other-parent/collections", json={"id": "shared-collection"}
     )
     assert resp.status_code == 200
-    # `POST /collections` stores `parent_ids` as sent, even as a plain string
+    # `POST /collections` rejects client-supplied `parent_ids` (#484), so the
+    # collection is created without one for the survival check
     collection = load_test_data("test_collection.json")
     collection["parent_ids"] = "deleted-parent"
+    resp = await app_client.post("/collections", json=collection)
+    assert resp.status_code == 400
+    del collection["parent_ids"]
     resp = await app_client.post("/collections", json=collection)
     assert resp.status_code == 201
 
