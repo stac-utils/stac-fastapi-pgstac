@@ -251,6 +251,14 @@ class CatalogsClient(AsyncBaseCatalogsClient, AsyncCatalogsSearchClient):
             else catalog,
         )
 
+        # Reject attempts to set parent_ids through the create endpoint
+        if "parent_ids" in catalog_dict:
+            raise HTTPException(
+                status_code=400,
+                detail="Cannot modify parent_ids through the create endpoint. "
+                "Use the create_sub_catalog endpoint to modify catalog hierarchy.",
+            )
+
         # Filter out inferred links before storing to avoid overwriting generated links
         if "links" in catalog_dict:
             catalog_dict["links"] = filter_links(catalog_dict["links"])

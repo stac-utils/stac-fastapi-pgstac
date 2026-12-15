@@ -219,6 +219,13 @@ class TransactionsClient(AsyncBaseTransactionsClient, ClientValidateMixIn):
         """Create collection."""
         collection_dict = cast(stac_types.Collection, collection.model_dump(mode="json"))
 
+        if "parent_ids" in collection_dict:
+            raise HTTPException(
+                status_code=400,
+                detail="Cannot modify parent_ids through the collections endpoint. "
+                "parent_ids is managed by the catalogs extension.",
+            )
+
         self._validate_collection(request, collection_dict)
 
         async with request.app.state.get_connection(request, "w") as conn:
@@ -240,7 +247,25 @@ class TransactionsClient(AsyncBaseTransactionsClient, ClientValidateMixIn):
         """Update collection."""
         collection_dict = cast(stac_types.Collection, collection.model_dump(mode="json"))
 
+        if "parent_ids" in collection_dict:
+            raise HTTPException(
+                status_code=400,
+                detail="Cannot modify parent_ids through the collections endpoint. "
+                "parent_ids is managed by the catalogs extension.",
+            )
+
         self._validate_collection(request, collection_dict, collection_id)
+
+        # parent_ids is managed by the catalogs extension; a full replace must
+        # not silently wipe stored memberships
+        async with request.app.state.get_connection(request, "r") as conn:
+            q, p = render(
+                "SELECT * FROM get_collection(:id::text);",
+                id=collection_id or collection_dict.get("id"),
+            )
+            existing = await conn.fetchval(q, *p)
+        if existing and existing.get("parent_ids") is not None:
+            cast(dict[str, Any], collection_dict)["parent_ids"] = existing["parent_ids"]
 
         async with request.app.state.get_connection(request, "w") as conn:
             await dbfunc(conn, "update_collection", dict(collection_dict))
@@ -366,6 +391,12 @@ class TransactionsClient(AsyncBaseTransactionsClient, ClientValidateMixIn):
             raise Exception(
                 "Patch must be a list of PatchOperations or a PartialCollection."
             )
+
+        # parent_ids is managed by the catalogs extension; ignore patch attempts
+        if "parent_ids" in existing:
+            cast(dict[str, Any], col)["parent_ids"] = existing.get("parent_ids")
+        else:
+            col.pop("parent_ids", None)
 
         self._validate_collection(request, col, collection_id)
 
