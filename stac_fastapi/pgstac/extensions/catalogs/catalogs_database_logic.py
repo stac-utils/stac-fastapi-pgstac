@@ -406,7 +406,8 @@ class CatalogsDatabaseLogic:
             request: The FastAPI request object.
             sort: Sort order. Takes precedence over `search["sortby"]`.
             search: Collection search parameters in `collection_search()` form.
-                Only `filter` (CQL2-JSON), `fields`, `sortby`, `q` and `filter_lang` are used.
+                Only `filter` (CQL2-JSON), `bbox`, `datetime`, `fields`, `sortby`, `q`
+                and `filter_lang` are used.
                 `filter` is ANDed onto the catalog scoping clauses, so it can only narrow the result.
 
         Returns:
@@ -448,7 +449,14 @@ class CatalogsDatabaseLogic:
                     # ANDed onto the scoping so it can't return Catalogs or another catalog's collections
                     if search.get("filter") is not None:
                         filter_args.append(search["filter"])
-                    for key in ("fields", "sortby", "q", "filter_lang"):
+                    for key in (
+                        "bbox",
+                        "datetime",
+                        "fields",
+                        "sortby",
+                        "q",
+                        "filter_lang",
+                    ):
                         if key in search:
                             search_query[key] = search[key]
 
@@ -532,6 +540,54 @@ class CatalogsDatabaseLogic:
             catalogs = []
 
         return catalogs, total_count, next_link
+
+    async def get_all_descendant_collection_ids(
+        self,
+        catalog_id: str,
+        request: Any = None,
+    ) -> list[str]:
+        """Return the ids of every collection in a catalog's descendant tree.
+
+        Walks the catalog DAG in a single recursive query: catalogs and
+        collections both live in the ``collections`` table and link to their
+        parents via ``content->'parent_ids'``. ``UNION`` deduplicates visited
+        nodes, which keeps poly-hierarchies out of the result and guarantees
+        termination even on cyclic graphs (writes already reject cycles).
+
+        Args:
+            catalog_id: The catalog ID to traverse.
+            request: The FastAPI request object.
+
+        Returns:
+            All descendant collection IDs.
+
+        Raises:
+            NotFoundError: If the catalog is not found.
+        """
+        # find_catalog raises NotFoundError for a missing catalog (and for a
+        # missing request), so an unreachable catalog can never be mistaken
+        # for an empty scope.
+        await self.find_catalog(catalog_id, request=request)
+
+        async with request.app.state.get_connection(request, "r") as conn:
+            q, p = render(
+                """
+                WITH RECURSIVE walk AS (
+                    SELECT id, content->>'type' AS rtype
+                    FROM collections
+                    WHERE content->'parent_ids' ? :root
+                    UNION
+                    SELECT c.id, c.content->>'type' AS rtype
+                    FROM collections c
+                    JOIN walk w ON c.content->'parent_ids' ? w.id
+                )
+                SELECT id FROM walk WHERE rtype = 'Collection';
+                """,
+                root=catalog_id,
+            )
+            rows = await conn.fetch(q, *p)
+
+        return [row["id"] for row in rows]
 
     async def find_collection(
         self, collection_id: str, request: Any = None
@@ -646,10 +702,21 @@ class CatalogsDatabaseLogic:
         if request is None:
             return collection
 
+        # The scoped URL must resolve: the catalog must exist
+        try:
+            await self.find_catalog(catalog_id, request=request)
+        except NotFoundError as e:
+            raise NotFoundError(f"Catalog {catalog_id} not found") from e
+
         try:
             # 1. Fetch existing collection to extract current DAG state
             existing = await self.find_collection(collection_id, request=request)
             parent_ids = existing.get("parent_ids", [])
+            # ... and the collection must be a member of the catalog
+            if catalog_id not in parent_ids:
+                raise NotFoundError(
+                    f"Collection {collection_id} not found in catalog {catalog_id}"
+                )
 
             # 2. Re-inject parent_ids and ensure IDs match
             collection["id"] = collection_id

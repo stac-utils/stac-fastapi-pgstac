@@ -55,6 +55,13 @@ To configure **stac-fastapi-pgstac** to [hydrate search result items at the API 
 With pgstac >=0.10, API hydration uses the base item pgstac returns with each item.
 `pgstac:base_item` is reserved for pgstac: it is dropped from items submitted through the transaction extensions and never returned in responses.
 
+**Best practice: do not edit `item_assets` after ingesting items.** Changing a collection's `item_assets` after items have been ingested leaves the collection inconsistent:
+
+- **pgstac <0.10** hydrates items against the *current* `item_assets` at read time, so the change silently rewrites already-ingested items in API responses
+- **pgstac >=0.10** versions base items at ingest, so existing items are frozen while *newly* ingested items hydrate against the new `item_assets`
+
+Treat `item_assets` as immutable once a collection has items; if it must change, re-ingest the items.
+
 ### Multi-Tenant Catalogs Extension
 
 **stac-fastapi-pgstac** supports the optional [Multi-Tenant Catalogs Extension](https://github.com/StacLabs/multi-tenant-catalogs) for managing hierarchical catalog structures with support for Directed Acyclic Graphs (DAG).
@@ -76,6 +83,10 @@ When a catalog or collection has multiple parents, the API exposes the catalog h
 To prevent information leakage about other tenants in multi-tenant deployments, set `HIDE_ALTERNATE_PARENTS=TRUE` to suppress `rel="related"` and `rel="duplicate"` links. When enabled, only the contextual `rel="parent"` link is advertised.
 
 **Note:** The link relation names for poly-hierarchy navigation are subject to change as the OGC and STAC communities continue to standardize on terminology. These names may be updated in future releases to align with emerging standards.
+
+#### Catalog-Scoped Item Search
+
+When the catalogs extension is enabled, `GET` and `POST /catalogs/{catalog_id}/search` perform a STAC item search bounded to the catalog's descendant tree (sub-catalogs included recursively, across poly-hierarchies). The endpoints accept the same parameters as `/search`, so enabled search extensions (filter, sort, fields, free text, pagination) apply to scoped searches as well. A `collections` filter is intersected with the catalog's scope: results never include items outside the catalog, and a request that resolves to no in-scope collections returns an empty `ItemCollection`.
 
 ### Migrations
 

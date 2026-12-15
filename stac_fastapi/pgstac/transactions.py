@@ -36,7 +36,13 @@ logger.setLevel(logging.INFO)
 
 
 class ClientValidateMixIn:
-    def _validate_id(self, id: str, settings: Settings):
+    def _validate_id(self, id: Any, settings: Settings):
+        if not isinstance(id, str) or not id:
+            raise HTTPException(
+                status_code=400,
+                detail="ID must be a non-empty string.",
+            )
+
         invalid_chars = settings.invalid_id_chars
         id_regex = "[" + "".join(re.escape(char) for char in invalid_chars) + "]"
 
@@ -73,9 +79,24 @@ class ClientValidateMixIn:
                 detail=f"STAC Extensions failed validation: {err!s}",
             ) from err
 
-    def _validate_collection(self, request: Request, collection: stac_types.Collection):
-        self._validate_id(collection["id"], request.app.state.settings)
+    def _validate_collection(
+        self,
+        request: Request,
+        collection: stac_types.Collection,
+        expected_collection_id: str | None = None,
+    ):
+        body_collection_id = collection.get("id")
+        self._validate_id(body_collection_id, request.app.state.settings)
         self._validate_extensions(collection, request.app.state.settings)
+
+        if (
+            expected_collection_id is not None
+            and expected_collection_id != body_collection_id
+        ):
+            raise HTTPException(
+                status_code=400,
+                detail=f"Collection ID from path parameter ({expected_collection_id}) does not match Collection ID from Collection ({body_collection_id})",
+            )
 
     def _validate_item(
         self,
@@ -213,12 +234,13 @@ class TransactionsClient(AsyncBaseTransactionsClient, ClientValidateMixIn):
         self,
         collection: Collection,
         request: Request,
+        collection_id: str | None = None,
         **kwargs,
     ) -> stac_types.Collection:
         """Update collection."""
         collection_dict = cast(stac_types.Collection, collection.model_dump(mode="json"))
 
-        self._validate_collection(request, collection_dict)
+        self._validate_collection(request, collection_dict, collection_id)
 
         async with request.app.state.get_connection(request, "w") as conn:
             await dbfunc(conn, "update_collection", dict(collection_dict))
@@ -344,6 +366,8 @@ class TransactionsClient(AsyncBaseTransactionsClient, ClientValidateMixIn):
             raise Exception(
                 "Patch must be a list of PatchOperations or a PartialCollection."
             )
+
+        self._validate_collection(request, col, collection_id)
 
         async with request.app.state.get_connection(request, "w") as conn:
             await dbfunc(conn, "update_collection", col)

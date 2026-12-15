@@ -6,7 +6,6 @@ from typing import Any, cast
 from urllib.parse import unquote_plus, urljoin
 
 import attr
-import orjson
 from asyncpg.exceptions import InvalidDatetimeFormatError
 from buildpg import render
 from cql2 import Expr
@@ -109,7 +108,7 @@ class CoreCrudClient(AsyncBaseCoreClient):
                 "bbox": bbox,
                 "limit": limit,
                 "offset": offset,
-                "query": orjson.loads(unquote_plus(query)) if query else query,
+                "query": json.loads(unquote_plus(query)) if query else query,
             }
 
             clean_args = self._clean_search_args(
@@ -125,13 +124,15 @@ class CoreCrudClient(AsyncBaseCoreClient):
             # When CollectionSearchExtension is disabled, use a high limit to return all collections
             clean_args = {"limit": limit or 10000, "offset": offset or 0}
 
+        reject_collection_parent_ids_sort(clean_args)
+
         # Add filter to ensure only Collections are returned (not Catalogs)
         # This is needed because catalogs are also stored in the collections table
         # pgstac rejects a `query` + `filter` payload, so the type constraint is
         # injected into whichever parameter the client already used
         if "query" in clean_args and "filter" not in clean_args:
             if isinstance(clean_args["query"], str):
-                clean_args["query"] = orjson.loads(clean_args["query"])
+                clean_args["query"] = json.loads(clean_args["query"])
             clean_args["query"]["type"] = {"eq": "Collection"}
         elif "filter" in clean_args:
             clean_args["filter"] = {
@@ -450,7 +451,7 @@ class CoreCrudClient(AsyncBaseCoreClient):
             "datetime": datetime,
             "limit": limit,
             "token": token,
-            "query": orjson.loads(unquote_plus(query)) if query else query,
+            "query": json.loads(unquote_plus(query)) if query else query,
         }
 
         clean = self._clean_search_args(
@@ -581,7 +582,7 @@ class CoreCrudClient(AsyncBaseCoreClient):
             "bbox": bbox,
             "limit": limit,
             "token": token,
-            "query": orjson.loads(unquote_plus(query)) if query else query,
+            "query": json.loads(unquote_plus(query)) if query else query,
         }
 
         clean = self._clean_search_args(
@@ -666,7 +667,7 @@ def clean_search_args(  # noqa: C901
                 base_args["filter"] = expr.to_json()
                 base_args["filter_lang"] = "cql2-json"
             else:
-                base_args["filter"] = orjson.loads(filter_query)
+                base_args["filter"] = json.loads(filter_query)
                 Expr(base_args["filter"]).validate()
                 base_args["filter_lang"] = filter_lang
         # cql2 raises a bare Exception on parse errors
@@ -677,7 +678,7 @@ def clean_search_args(  # noqa: C901
         base_args["datetime"] = datetime
 
     if intersects:
-        base_args["intersects"] = orjson.loads(unquote_plus(intersects))
+        base_args["intersects"] = json.loads(unquote_plus(intersects))
 
     if sortby:
         # https://github.com/radiantearth/stac-spec/tree/master/api-spec/extensions/sort#http-get-or-post-form
@@ -726,6 +727,19 @@ def join_free_text_query(args: dict[str, Any]) -> None:
         args["q"] = " OR ".join(q) if isinstance(q, list) else q
 
 
+def reject_collection_parent_ids_sort(clean_args: dict[str, Any]) -> None:
+    """Reject `parent_ids` as a collection sort field.
+
+    `parent_ids` is pgstac-internal catalog metadata, not a collection
+    sortable, but pgstac accepts it silently.
+    """
+    for sort in clean_args.get("sortby") or []:
+        if sort.get("field") == "parent_ids":
+            raise InvalidQueryParameter(
+                "Sorting collections by 'parent_ids' is not supported."
+            )
+
+
 def clean_collection_search_args(
     base_args: dict[str, Any],
     **kwargs: Any,
@@ -733,6 +747,7 @@ def clean_collection_search_args(
     """Clean up collection search arguments to match `collection_search()`"""
     clean = clean_search_args(base_args, **kwargs)
     join_free_text_query(clean)
+    reject_collection_parent_ids_sort(clean)
     return clean
 
 
