@@ -1575,6 +1575,42 @@ async def test_delete_catalog_database_error(app_client):
 
 
 @pytest.mark.asyncio
+async def test_delete_catalog_unlinks_children(app_client, load_test_data):
+    """Deleting a catalog removes it from its children without deleting them."""
+    await create_catalog(app_client, "deleted-parent")
+    await create_catalog(app_client, "other-parent")
+    await create_sub_catalog(app_client, "deleted-parent", "orphaned-sub-catalog")
+    await create_catalog_collection(app_client, "deleted-parent", "shared-collection")
+    resp = await app_client.post(
+        "/catalogs/other-parent/collections", json={"id": "shared-collection"}
+    )
+    assert resp.status_code == 200
+    # `POST /collections` stores `parent_ids` as sent, even as a plain string
+    collection = load_test_data("test_collection.json")
+    collection["parent_ids"] = "deleted-parent"
+    resp = await app_client.post("/collections", json=collection)
+    assert resp.status_code == 201
+
+    resp = await app_client.delete("/catalogs/deleted-parent")
+    assert resp.status_code == 204
+
+    # Re-using the id must not bring back the old children
+    await create_catalog(app_client, "deleted-parent")
+    resp = await app_client.get("/catalogs/deleted-parent/children")
+    assert resp.json()["children"] == []
+
+    # Children and their other memberships are kept
+    resp = await app_client.get("/catalogs/other-parent/children")
+    assert [child["id"] for child in resp.json()["children"]] == ["shared-collection"]
+    for url in (
+        "/catalogs/orphaned-sub-catalog",
+        f"/collections/{collection['id']}",
+    ):
+        resp = await app_client.get(url)
+        assert resp.status_code == 200
+
+
+@pytest.mark.asyncio
 async def test_update_catalog_database_error(app_client):
     """Test that a database failure during catalog update raises an exception."""
     # 1. Create a catalog first
