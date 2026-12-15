@@ -27,6 +27,7 @@ from stac_fastapi.pgstac.core import CoreCrudClient, Settings
 from stac_fastapi.pgstac.db import close_db_connection, connect_to_db
 from stac_fastapi.pgstac.transactions import TransactionsClient
 from stac_fastapi.pgstac.types.search import PgstacSearch
+from stac_fastapi.pgstac.utils import replace_boolean_literals
 
 DATA_DIR = os.path.join(os.path.dirname(__file__), "..", "data")
 
@@ -717,6 +718,144 @@ async def test_get_invalid_filter(app_client, path, params):
     """Test that a malformed or non-boolean filter returns 400 on GET routes."""
     resp = await app_client.get(path, params=params)
     assert resp.status_code == 400
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "path,key",
+    [("/search", "features"), ("/collections", "collections")],
+)
+@pytest.mark.parametrize(
+    "filter_expr,filter_lang,matches_all",
+    [
+        ("true", "cql2-text", True),
+        ("TRUE", "cql2-text", True),
+        ("false", "cql2-text", False),
+        ("true", "cql2-json", True),
+        ("false", "cql2-json", False),
+        ("NOT false", "cql2-text", True),
+        ("NOT true", "cql2-text", False),
+        ("true AND false", "cql2-text", False),
+        ("false OR true", "cql2-text", True),
+    ],
+)
+async def test_get_boolean_literal_filter(
+    app_client,
+    load_test_collection,
+    load_test_item,
+    path,
+    key,
+    filter_expr,
+    filter_lang,
+    matches_all,
+):
+    """Test that a CQL2 boolean literal matches everything (true) or nothing (false).
+
+    pgstac renders a boolean literal as text, which Postgres rejects as an
+    argument of AND/OR/NOT, so these used to fail with a 500 (or a 400 for a
+    bare literal on `/search`).
+    """
+    unfiltered = await app_client.get(path)
+    assert unfiltered.status_code == 200
+    total = len(unfiltered.json()[key])
+    assert total > 0
+
+    resp = await app_client.get(
+        path, params={"filter": filter_expr, "filter-lang": filter_lang}
+    )
+    assert resp.status_code == 200
+    assert len(resp.json()[key]) == (total if matches_all else 0)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "path,key", [("/search", "features"), ("/collections", "collections")]
+)
+@pytest.mark.parametrize(
+    "template,expected",
+    [
+        ("true AND id = '{id}'", 1),
+        ("false AND id = '{id}'", 0),
+        ("false OR id = '{id}'", 1),
+        ("id = '{id}' OR true", 1),
+        ("NOT false AND id = '{id}'", 1),
+        ("NOT true OR id = '{id}'", 1),
+    ],
+)
+async def test_get_boolean_literal_combined_filter(
+    app_client,
+    load_test_collection,
+    load_test_item,
+    path,
+    key,
+    template,
+    expected,
+):
+    """Test boolean literals combined with a real predicate in a cql2-text filter."""
+    target = load_test_item["id"] if path == "/search" else load_test_collection["id"]
+    resp = await app_client.get(
+        path,
+        params={"filter": template.format(id=target), "filter-lang": "cql2-text"},
+    )
+    assert resp.status_code == 200
+    assert len(resp.json()[key]) == expected
+
+
+@pytest.mark.asyncio
+async def test_post_search_boolean_literal_filter(
+    app_client, load_test_collection, load_test_item
+):
+    """Test boolean literals nested in a cql2-json POST /search filter."""
+    is_item = {"op": "=", "args": [{"property": "id"}, load_test_item["id"]]}
+    for op, literal, expected in [
+        ("and", True, 1),
+        ("and", False, 0),
+        ("or", True, 1),
+        ("or", False, 1),
+    ]:
+        resp = await app_client.post(
+            "/search",
+            json={
+                "filter-lang": "cql2-json",
+                "filter": {"op": op, "args": [literal, is_item]},
+            },
+        )
+        assert resp.status_code == 200, (op, literal)
+        assert len(resp.json()["features"]) == expected, (op, literal)
+
+
+def test_replace_boolean_literals():
+    """Test that only boolean literals in boolean position are replaced."""
+    true_expr = {"op": "=", "args": [1, 1]}
+    false_expr = {"op": "=", "args": [1, 0]}
+
+    assert replace_boolean_literals(True) == true_expr
+    assert replace_boolean_literals(False) == false_expr
+    assert replace_boolean_literals({"op": "NOT", "args": [False]}) == {
+        "op": "NOT",
+        "args": [false_expr],
+    }
+
+    # a boolean used as a *value* in a comparison must be left alone
+    comparison = {"op": "=", "args": [{"property": "flag"}, True]}
+    flt = {"op": "and", "args": [comparison, {"op": "or", "args": [False, comparison]}]}
+    assert replace_boolean_literals(flt) == {
+        "op": "and",
+        "args": [comparison, {"op": "or", "args": [false_expr, comparison]}],
+    }
+    # the input is not mutated
+    assert flt["args"][1]["args"][0] is False
+
+    # anything else passes through untouched
+    other = {
+        "op": "s_intersects",
+        "args": [{"property": "geometry"}, {"bbox": [0, 0, 1, 1]}],
+    }
+    assert replace_boolean_literals(other) == other
+    assert replace_boolean_literals({"op": "and", "args": "not-a-list"}) == {
+        "op": "and",
+        "args": "not-a-list",
+    }
 
 
 @pytest.mark.asyncio
