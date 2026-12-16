@@ -572,6 +572,45 @@ class CatalogsDatabaseLogic:
 
         return catalogs, total_count, next_link
 
+    async def get_child_ids(
+        self,
+        catalog_id: str,
+        child_type: str,
+        request: Any,
+        limit: int = 1000,
+    ) -> list[str]:
+        """Return the ids of the children of a catalog of one type.
+
+        For the catalog's `child` links: reads only the ids, where
+        `get_sub_catalogs` and `get_catalog_collections` count the matches and
+        return the documents.
+
+        Args:
+            catalog_id: The catalog ID.
+            child_type: `Catalog` or `Collection`.
+            request: The FastAPI request object.
+            limit: The maximum number of ids.
+
+        Returns:
+            The child IDs, sorted.
+        """
+        async with request.app.state.get_connection(request, "r") as conn:
+            q, p = render(
+                """
+                SELECT id FROM collections
+                WHERE content->'parent_ids' ? :catalog_id
+                AND content->>'type' = :child_type
+                ORDER BY id
+                LIMIT :limit;
+                """,
+                catalog_id=catalog_id,
+                child_type=child_type,
+                limit=limit,
+            )
+            rows = await conn.fetch(q, *p)
+
+        return [row["id"] for row in rows]
+
     async def get_all_descendant_collection_ids(
         self,
         catalog_id: str,
