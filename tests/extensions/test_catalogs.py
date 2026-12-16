@@ -681,20 +681,27 @@ async def test_catalog_child_links(app_client):
             description=f"Child catalog {child_id}",
         )
 
+    # Link a collection
+    await create_catalog_collection(
+        app_client, "parent-with-children", "collection-child"
+    )
+
     # Get the parent catalog
     resp = await app_client.get("/catalogs/parent-with-children")
     assert resp.status_code == 200
     parent = resp.json()
     parent_links = parent.get("links", [])
 
-    # Check for child links
-    child_links = [link for link in parent_links if link.get("rel") == "child"]
-    assert len(child_links) == 2
-
-    # Verify child link hrefs
-    child_hrefs = [link["href"] for link in child_links]
-    for child_id in child_ids:
-        assert any(child_id in href for href in child_hrefs)
+    # Child links point to the sub-catalogs and to the scoped linked collection
+    base_url = str(app_client.base_url).rstrip("/")
+    child_hrefs = sorted(
+        link["href"] for link in parent_links if link.get("rel") == "child"
+    )
+    assert child_hrefs == [
+        f"{base_url}/catalogs/child-1",
+        f"{base_url}/catalogs/child-2",
+        f"{base_url}/catalogs/parent-with-children/collections/collection-child",
+    ]
 
 
 @pytest.mark.asyncio

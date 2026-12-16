@@ -106,9 +106,12 @@ class CatalogsClient(AsyncBaseCatalogsClient, AsyncCatalogsSearchClient):
             else ([cast(str, parent_ids_raw)] if parent_ids_raw else [])
         )
 
-        # Get child catalogs for link generation
+        # Get child catalogs and linked collections for link generation
         child_catalog_ids = await database.get_child_ids(
             catalog_id=catalog_id, child_type="Catalog", request=request
+        )
+        child_collection_ids = await database.get_child_ids(
+            catalog_id=catalog_id, child_type="Collection", request=request
         )
 
         # Generate links, then keep the stored ones
@@ -117,6 +120,7 @@ class CatalogsClient(AsyncBaseCatalogsClient, AsyncCatalogsSearchClient):
             request=request,
             parent_ids=parent_ids,
             child_catalog_ids=child_catalog_ids,
+            child_collection_ids=child_collection_ids,
         ).get_links()
         catalog["links"] = merge_stored_links(
             generated, catalog.get("links"), get_base_url(request)

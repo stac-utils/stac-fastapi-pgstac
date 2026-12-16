@@ -62,17 +62,19 @@ class CatalogLinks(BaseLinks):
     """Create inferred links specific to catalogs.
 
     Generates self, parent, and child links for a catalog based on its
-    position in the hierarchy and child catalogs.
+    position in the hierarchy, its child catalogs and its linked collections.
 
     Attributes:
         catalog_id: The ID of the catalog.
         parent_ids: List of parent catalog IDs (empty for root).
         child_catalog_ids: List of child catalog IDs.
+        child_collection_ids: List of the IDs of the collections linked to the catalog.
     """
 
     catalog_id: str = attr.ib()
     parent_ids: list[str] = attr.ib(kw_only=True, factory=list)
     child_catalog_ids: list[str] = attr.ib(kw_only=True, factory=list)
+    child_collection_ids: list[str] = attr.ib(kw_only=True, factory=list)
 
     def link_self(self) -> dict:
         """Return the self link.
@@ -113,23 +115,28 @@ class CatalogLinks(BaseLinks):
             }
 
     def link_child(self) -> list[dict] | None:
-        """Create `child` links for sub-catalogs found in database.
+        """Create `child` links for sub-catalogs and linked collections.
 
         Returns:
-            A list of link dicts with rel='child' for each child catalog,
-            or None if no children.
+            A list of link dicts with rel='child' for each child catalog
+            (`/catalogs/{subId}`) and each linked collection
+            (`/catalogs/{catalogId}/collections/{collectionId}`), or None if no
+            children.
         """
-        if not self.child_catalog_ids:
+        hrefs = [f"catalogs/{child_id}" for child_id in self.child_catalog_ids] + [
+            f"catalogs/{self.catalog_id}/collections/{collection_id}"
+            for collection_id in self.child_collection_ids
+        ]
+        if not hrefs:
             return None
 
-        # Return list of child links - one for each child catalog
         return [
             {
                 "rel": "child",
                 "type": MimeTypes.json.value,
-                "href": self.resolve(f"catalogs/{child_id}"),
+                "href": self.resolve(href),
             }
-            for child_id in self.child_catalog_ids
+            for href in hrefs
         ]
 
     def link_root(self) -> dict:
