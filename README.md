@@ -62,6 +62,11 @@ With pgstac >=0.10, API hydration uses the base item pgstac returns with each it
 
 Treat `item_assets` as immutable once a collection has items; if it must change, re-ingest the items.
 
+### Automatic collection extent updates
+
+Set `UPDATE_COLLECTION_EXTENT=TRUE` to have PgSTAC recompute a collection's spatial and temporal `extent` from its items whenever an item is created, updated, or deleted. It works by enabling the `pgstac.update_collection_extent` runtime flag on the pooled connections (PgSTAC ≥0.7).
+Because the recompute runs inside the item write transaction it adds overhead to data loads; combining it with PgSTAC's `use_queue` setting (drained via `CALL run_queued_queries()` on a schedule) defers the work to the background.
+
 ### Multi-Tenant Catalogs Extension
 
 **stac-fastapi-pgstac** supports the optional [Multi-Tenant Catalogs Extension](https://github.com/StacLabs/multi-tenant-catalogs) for managing hierarchical catalog structures with support for Directed Acyclic Graphs (DAG).
