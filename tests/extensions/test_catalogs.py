@@ -2832,13 +2832,18 @@ async def test_catalog_search_empty_scope_validation_unit(monkeypatch):
 
     from fastapi import HTTPException
 
+    from pydantic import ConfigDict, Field, ValidationError
+
     from stac_fastapi.pgstac.core import CoreCrudClient
     from stac_fastapi.pgstac.extensions.catalogs.catalogs_client import CatalogsClient
     from stac_fastapi.pgstac.types.search import PgstacSearch
 
     class _PostModel(PgstacSearch):
-        filter: object | None = None
-        filter_lang: str | None = None
+        model_config = ConfigDict(populate_by_name=True)
+
+        filter_expr: object | None = Field(default=None, alias="filter")
+        filter_lang: str | None = Field(default=None, alias="filter-lang")
+        query: dict | None = None
 
     core_client = CoreCrudClient(pgstac_search_model=_PostModel)
     search_base_mock = AsyncMock(
@@ -2869,11 +2874,30 @@ async def test_catalog_search_empty_scope_validation_unit(monkeypatch):
         await client.catalog_search_post(
             "empty-cat",
             search_request=_PostModel(
-                filter={"property": "title"}, filter_lang="cql2-json"
+                filter_expr={"property": "title"}, filter_lang="cql2-json"
             ),
             request=None,
         )
     assert exc_post.value.status_code == 400
+
+    with pytest.raises(ValidationError):
+        _PostModel(
+            query={"cloud": 1},
+            filter_expr={"op": "=", "args": [{"property": "id"}, "x"]},
+            filter_lang="cql2-json",
+        )
+
+    with pytest.raises(HTTPException) as exc_post_conflict:
+        await client.catalog_search_post(
+            "empty-cat",
+            search_request=_PostModel.model_construct(
+                query={"cloud": 1},
+                filter_expr={"op": "=", "args": [{"property": "id"}, "x"]},
+                filter_lang="cql2-json",
+            ),
+            request=None,
+        )
+    assert exc_post_conflict.value.status_code == 400
 
     # Non-empty catalog with disjoint requested collection also validates cleanly.
     db_with_col = SimpleNamespace(

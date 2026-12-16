@@ -601,7 +601,9 @@ class CoreCrudClient(AsyncBaseCoreClient):
         search_request: BaseSearchPostRequest,
     ) -> PgstacSearch:
         """Validate a POST search payload without querying pgstac."""
-        filter_expr = getattr(search_request, "filter", None)
+        filter_expr = getattr(search_request, "filter_expr", None)
+        if filter_expr is None:
+            filter_expr = getattr(search_request, "filter", None)
         if filter_expr is not None:
             _parse_and_validate_filter(
                 filter_expr, getattr(search_request, "filter_lang", None)
