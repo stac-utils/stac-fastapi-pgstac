@@ -61,7 +61,7 @@ class CoreCrudClient(AsyncBaseCoreClient):
                     "rel": "catalogs",
                     "type": "application/json",
                     "title": "Catalogs available for this API",
-                    "href": f"{base_url}/catalogs",
+                    "href": urljoin(base_url, "catalogs"),
                 }
             )
 

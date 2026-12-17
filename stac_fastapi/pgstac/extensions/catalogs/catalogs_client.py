@@ -107,13 +107,8 @@ class CatalogsClient(AsyncBaseCatalogsClient, AsyncCatalogsSearchClient):
         )
 
         # Get child catalogs for link generation
-        child_catalogs, _, _ = await database.get_sub_catalogs(
-            catalog_id=catalog_id,
-            limit=1000,
-            request=request,
-        )
-        child_catalog_ids: list[str] = (
-            [cast(str, c.get("id")) for c in child_catalogs] if child_catalogs else []
+        child_catalog_ids = await database.get_child_ids(
+            catalog_id=catalog_id, child_type="Catalog", request=request
         )
 
         # Generate links, then keep the stored ones
@@ -250,6 +245,14 @@ class CatalogsClient(AsyncBaseCatalogsClient, AsyncCatalogsSearchClient):
             if hasattr(catalog, "model_dump")
             else catalog,
         )
+
+        # Reject attempts to set parent_ids through the create endpoint
+        if "parent_ids" in catalog_dict:
+            raise HTTPException(
+                status_code=400,
+                detail="Cannot modify parent_ids through the create endpoint. "
+                "Use the create_sub_catalog endpoint to modify catalog hierarchy.",
+            )
 
         # Filter out inferred links before storing to avoid overwriting generated links
         if "links" in catalog_dict:
