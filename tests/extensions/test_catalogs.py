@@ -6,6 +6,7 @@ from unittest.mock import patch
 from urllib.parse import unquote
 
 import pytest
+from fastapi import Request
 from stac_fastapi.extensions.collection_search import CollectionSearchConformanceClasses
 from stac_fastapi.extensions.fields import FieldsConformanceClasses
 from stac_fastapi.extensions.filter import FilterConformanceClasses
@@ -695,6 +696,27 @@ async def test_catalog_child_links(app_client):
     child_hrefs = [link["href"] for link in child_links]
     for child_id in child_ids:
         assert any(child_id in href for href in child_hrefs)
+
+
+@pytest.mark.asyncio
+async def test_get_child_ids(app_client):
+    """Test that get_child_ids returns the sorted direct children of one type."""
+    await create_catalog(app_client, "ids-parent")
+    await create_catalog(app_client, "ids-other")
+    await create_sub_catalog(app_client, "ids-parent", "ids-sub-b")
+    await create_sub_catalog(app_client, "ids-other", "ids-sub-a")
+    await app_client.post("/catalogs/ids-parent/catalogs", json={"id": "ids-sub-a"})
+    await create_sub_catalog(app_client, "ids-sub-a", "ids-grandchild")
+    await create_catalog_collection(app_client, "ids-parent", "ids-collection")
+
+    get_child_ids = CatalogsDatabaseLogic().get_child_ids
+    request = Request({"type": "http", "app": app_client.app})
+    assert await get_child_ids("ids-parent", "Catalog", request) == [
+        "ids-sub-a",
+        "ids-sub-b",
+    ]
+    assert await get_child_ids("ids-parent", "Collection", request) == ["ids-collection"]
+    assert await get_child_ids("ids-parent", "Catalog", request, limit=1) == ["ids-sub-a"]
 
 
 @pytest.mark.asyncio
@@ -1635,9 +1657,13 @@ async def test_delete_catalog_unlinks_children(app_client, load_test_data):
         "/catalogs/other-parent/collections", json={"id": "shared-collection"}
     )
     assert resp.status_code == 200
-    # `POST /collections` stores `parent_ids` as sent, even as a plain string
+    # `POST /collections` rejects client-supplied `parent_ids` (#484), so the
+    # collection is created without one for the survival check
     collection = load_test_data("test_collection.json")
     collection["parent_ids"] = "deleted-parent"
+    resp = await app_client.post("/collections", json=collection)
+    assert resp.status_code == 400
+    del collection["parent_ids"]
     resp = await app_client.post("/collections", json=collection)
     assert resp.status_code == 201
 
@@ -1699,7 +1725,7 @@ async def test_landing_page_includes_catalogs_link(app_client):
     catalogs_link = catalogs_links[0]
     assert catalogs_link["type"] == "application/json"
     assert catalogs_link["title"] == "Catalogs available for this API"
-    assert "/catalogs" in catalogs_link["href"]
+    assert catalogs_link["href"] == f"{str(app_client.base_url).rstrip('/')}/catalogs"
 
 
 @pytest.mark.asyncio
@@ -3144,6 +3170,56 @@ async def test_catalog_scoped_routes_enforce_membership(app_client, load_test_da
     assert resp.status_code == 200, resp.text
     resp = await app_client.put(f"{good}", json=collection)
     assert resp.status_code == 200, resp.text
+
+
+@pytest.mark.asyncio
+async def test_global_writes_cannot_forge_parent_ids(app_client, load_test_data):
+    """Global /collections and /catalogs writes cannot forge or wipe membership (#484)."""
+    await create_catalog(app_client, "real-catalog")
+    collection = await create_catalog_collection(
+        app_client, "real-catalog", "member-collection"
+    )
+    collection_id = collection["id"]
+
+    # POST /catalogs rejects client-supplied parent_ids
+    resp = await app_client.post(
+        "/catalogs",
+        json={
+            "id": "forged-catalog",
+            "type": "Catalog",
+            "description": "forged membership",
+            "stac_version": "1.0.0",
+            "links": [],
+            "parent_ids": ["real-catalog"],
+        },
+    )
+    assert resp.status_code == 400, resp.text
+
+    # PUT /collections rejects client-supplied parent_ids
+    forged = dict(collection)
+    forged["parent_ids"] = ["forged-catalog"]
+    resp = await app_client.put(f"/collections/{collection_id}", json=forged)
+    assert resp.status_code == 400, resp.text
+
+    # PUT /collections without parent_ids preserves the stored membership
+    resp = await app_client.get(f"/collections/{collection_id}")
+    assert resp.status_code == 200, resp.text
+    col = resp.json()
+    col["description"] = "updated via global PUT"
+    resp = await app_client.put(f"/collections/{collection_id}", json=col)
+    assert resp.status_code == 200, resp.text
+
+    # PATCH attempts on parent_ids are ignored, not stored
+    resp = await app_client.patch(
+        f"/collections/{collection_id}",
+        json=[{"op": "replace", "path": "/parent_ids", "value": ["forged-catalog"]}],
+    )
+    assert resp.status_code == 200, resp.text
+
+    # the collection is still only a member of real-catalog
+    resp = await app_client.get("/catalogs/real-catalog/children")
+    assert resp.status_code == 200, resp.text
+    assert [child["id"] for child in resp.json()["children"]] == [collection_id]
 
 
 @pytest.mark.asyncio
