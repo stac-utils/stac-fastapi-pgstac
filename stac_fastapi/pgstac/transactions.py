@@ -29,7 +29,7 @@ from stac_pydantic.extensions import validate_extensions
 from starlette.responses import JSONResponse, Response
 
 from stac_fastapi.pgstac.config import Settings
-from stac_fastapi.pgstac.db import dbfunc
+from stac_fastapi.pgstac.db import PARENT_IDS, dbfunc
 from stac_fastapi.pgstac.models.links import CollectionLinks, ItemLinks
 
 logger = logging.getLogger("uvicorn")
@@ -220,7 +220,7 @@ class TransactionsClient(AsyncBaseTransactionsClient, ClientValidateMixIn):
         """Create collection."""
         collection_dict = cast(stac_types.Collection, collection.model_dump(mode="json"))
 
-        if "parent_ids" in collection_dict:
+        if PARENT_IDS in collection_dict:
             raise HTTPException(
                 status_code=400,
                 detail="Cannot modify parent_ids through the collections endpoint. "
@@ -248,7 +248,7 @@ class TransactionsClient(AsyncBaseTransactionsClient, ClientValidateMixIn):
         """Update collection."""
         collection_dict = cast(stac_types.Collection, collection.model_dump(mode="json"))
 
-        if "parent_ids" in collection_dict:
+        if PARENT_IDS in collection_dict:
             raise HTTPException(
                 status_code=400,
                 detail="Cannot modify parent_ids through the collections endpoint. "
@@ -265,8 +265,8 @@ class TransactionsClient(AsyncBaseTransactionsClient, ClientValidateMixIn):
                 id=collection_id or collection_dict.get("id"),
             )
             existing = await conn.fetchval(q, *p)
-        if existing and existing.get("parent_ids") is not None:
-            cast(dict[str, Any], collection_dict)["parent_ids"] = existing["parent_ids"]
+        if existing and existing.get(PARENT_IDS) is not None:
+            cast(dict[str, Any], collection_dict)[PARENT_IDS] = existing[PARENT_IDS]
 
         async with request.app.state.get_connection(request, "w") as conn:
             await dbfunc(conn, "update_collection", dict(collection_dict))
@@ -394,10 +394,10 @@ class TransactionsClient(AsyncBaseTransactionsClient, ClientValidateMixIn):
             )
 
         # parent_ids is managed by the catalogs extension; ignore patch attempts
-        if "parent_ids" in existing:
-            cast(dict[str, Any], col)["parent_ids"] = existing.get("parent_ids")
+        if PARENT_IDS in existing:
+            cast(dict[str, Any], col)[PARENT_IDS] = existing.get(PARENT_IDS)
         else:
-            col.pop("parent_ids", None)
+            cast(dict[str, Any], col).pop(PARENT_IDS, None)
 
         self._validate_collection(request, col, collection_id)
 

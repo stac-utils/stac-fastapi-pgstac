@@ -26,6 +26,7 @@ from stac_fastapi.types.stac import (
 from stac_pydantic.shared import BBox, MimeTypes
 
 from stac_fastapi.pgstac.config import Settings
+from stac_fastapi.pgstac.db import PARENT_IDS
 from stac_fastapi.pgstac.models.links import (
     CollectionLinks,
     CollectionSearchPagingLinks,
@@ -187,7 +188,7 @@ class CoreCrudClient(AsyncBaseCoreClient):
                 )
 
             # Remove internal metadata
-            collection.pop("parent_ids", None)  # type: ignore [typeddict-item]
+            cast(dict[str, Any], collection).pop(PARENT_IDS, None)
 
         collections["links"] = await CollectionSearchPagingLinks(
             request=request, next=next_link, prev=prev_link
@@ -258,7 +259,7 @@ class CoreCrudClient(AsyncBaseCoreClient):
             )
 
         # Remove internal metadata
-        collection.pop("parent_ids", None)  # type: ignore [typeddict-item]
+        cast(dict[str, Any], collection).pop(PARENT_IDS, None)
 
         return collection
 
@@ -734,7 +735,7 @@ def reject_collection_parent_ids_sort(clean_args: dict[str, Any]) -> None:
     sortable, but pgstac accepts it silently.
     """
     for sort in clean_args.get("sortby") or []:
-        if sort.get("field") == "parent_ids":
+        if sort.get("field") == PARENT_IDS:
             raise InvalidQueryParameter(
                 "Sorting collections by 'parent_ids' is not supported."
             )

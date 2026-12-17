@@ -28,6 +28,7 @@ from stac_fastapi.pgstac.core import (
     CoreCrudClient,
     clean_collection_search_args,
 )
+from stac_fastapi.pgstac.db import PARENT_IDS
 from stac_fastapi.pgstac.extensions.catalogs.catalogs_database_logic import (
     CatalogsDatabaseLogic,
     _parse_pagination_token,
@@ -99,7 +100,7 @@ class CatalogsClient(AsyncBaseCatalogsClient, AsyncCatalogsSearchClient):
             request: The FastAPI request object for link generation
         """
         catalog_id = cast(str, catalog.get("id"))
-        parent_ids_raw = catalog.get("parent_ids", [])
+        parent_ids_raw = catalog.get(PARENT_IDS, [])
         parent_ids: list[str] = (
             cast(list[str], parent_ids_raw)
             if isinstance(parent_ids_raw, list)
@@ -123,7 +124,7 @@ class CatalogsClient(AsyncBaseCatalogsClient, AsyncCatalogsSearchClient):
         )
 
         # Remove internal metadata before returning
-        catalog.pop("parent_ids", None)
+        catalog.pop(PARENT_IDS, None)
 
     async def get_catalogs(
         self,
@@ -247,7 +248,7 @@ class CatalogsClient(AsyncBaseCatalogsClient, AsyncCatalogsSearchClient):
         )
 
         # Reject attempts to set parent_ids through the create endpoint
-        if "parent_ids" in catalog_dict:
+        if PARENT_IDS in catalog_dict:
             raise HTTPException(
                 status_code=400,
                 detail="Cannot modify parent_ids through the create endpoint. "
@@ -312,7 +313,7 @@ class CatalogsClient(AsyncBaseCatalogsClient, AsyncCatalogsSearchClient):
         )
 
         # Reject attempts to modify parent_ids through the update endpoint
-        if "parent_ids" in catalog_dict:
+        if PARENT_IDS in catalog_dict:
             raise HTTPException(
                 status_code=400,
                 detail="Cannot modify parent_ids through the update endpoint. "
@@ -369,7 +370,7 @@ class CatalogsClient(AsyncBaseCatalogsClient, AsyncCatalogsSearchClient):
             CatalogsClient._rewrite_collection_links(
                 updated_collection, catalog_id, request
             )
-        updated_collection.pop("parent_ids", None)
+        updated_collection.pop(PARENT_IDS, None)
 
         return updated_collection
 
@@ -394,10 +395,10 @@ class CatalogsClient(AsyncBaseCatalogsClient, AsyncCatalogsSearchClient):
         """Rewrite collection links for scoped context."""
         collection_id = collection.get("id")
         if not collection_id:
-            collection.pop("parent_ids", None)
+            collection.pop(PARENT_IDS, None)
             return
 
-        parent_ids = collection.get("parent_ids", [])
+        parent_ids = collection.get(PARENT_IDS, [])
 
         # Correct the self link by ensuring it ends with the collection ID
         path = request.scope["path"].rstrip("/")
@@ -444,7 +445,7 @@ class CatalogsClient(AsyncBaseCatalogsClient, AsyncCatalogsSearchClient):
         )
 
         # Remove internal metadata
-        collection.pop("parent_ids", None)
+        collection.pop(PARENT_IDS, None)
 
     @staticmethod
     def _generate_base_collection_links(
@@ -642,7 +643,7 @@ class CatalogsClient(AsyncBaseCatalogsClient, AsyncCatalogsSearchClient):
 
         for catalog in catalogs_list:
             sub_catalog_id = cast(str, catalog.get("id"))
-            parent_ids = catalog.get("parent_ids", [])
+            parent_ids = catalog.get(PARENT_IDS, [])
 
             generated = await SubCatalogLinks(
                 catalog_id=catalog_id,
@@ -654,7 +655,7 @@ class CatalogsClient(AsyncBaseCatalogsClient, AsyncCatalogsSearchClient):
                 generated, catalog.get("links"), get_base_url(request)
             )
 
-            catalog.pop("parent_ids", None)
+            catalog.pop(PARENT_IDS, None)
 
     async def get_sub_catalogs(
         self,
@@ -781,7 +782,7 @@ class CatalogsClient(AsyncBaseCatalogsClient, AsyncCatalogsSearchClient):
             # Mode A: Create new catalog
             # Catalog doesn't exist, so create it with the parent_id
             catalog_dict["type"] = "Catalog"
-            catalog_dict["parent_ids"] = [catalog_id]
+            catalog_dict[PARENT_IDS] = [catalog_id]
             await self.database.create_catalog(
                 catalog_dict, refresh=True, request=request
             )
@@ -793,7 +794,7 @@ class CatalogsClient(AsyncBaseCatalogsClient, AsyncCatalogsSearchClient):
                     database=self.database,
                     request=request,
                 )
-            catalog_dict.pop("parent_ids", None)
+            catalog_dict.pop(PARENT_IDS, None)
 
             return JSONResponse(content=catalog_dict, status_code=201)
 
@@ -857,7 +858,7 @@ class CatalogsClient(AsyncBaseCatalogsClient, AsyncCatalogsSearchClient):
         except NotFoundError:
             # Create new collection
             collection_dict["type"] = "Collection"
-            collection_dict["parent_ids"] = [catalog_id]
+            collection_dict[PARENT_IDS] = [catalog_id]
             await self.database.create_collection(
                 collection_dict, refresh=True, request=request
             )
@@ -867,7 +868,7 @@ class CatalogsClient(AsyncBaseCatalogsClient, AsyncCatalogsSearchClient):
                 CatalogsClient._rewrite_collection_links(
                     collection_dict, catalog_id, request
                 )
-            collection_dict.pop("parent_ids", None)
+            collection_dict.pop(PARENT_IDS, None)
 
             return JSONResponse(content=collection_dict, status_code=201)
 
@@ -1152,7 +1153,7 @@ class CatalogsClient(AsyncBaseCatalogsClient, AsyncCatalogsSearchClient):
                 child_type = child.get(
                     "type", "Catalog"
                 )  # Default to Catalog if not specified
-                parent_ids = child.get("parent_ids", [])
+                parent_ids = child.get(PARENT_IDS, [])
 
                 # Generate inferred links using ChildLinks, then keep the stored ones
                 generated = await ChildLinks(
@@ -1167,7 +1168,7 @@ class CatalogsClient(AsyncBaseCatalogsClient, AsyncCatalogsSearchClient):
                 )
 
                 # Remove internal metadata
-                child.pop("parent_ids", None)
+                child.pop(PARENT_IDS, None)
 
         # Children v1.0.0 requires root, parent and self links on the response
         offset: int = _parse_pagination_token(token)
