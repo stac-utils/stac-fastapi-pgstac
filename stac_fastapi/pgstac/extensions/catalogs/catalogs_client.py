@@ -107,13 +107,8 @@ class CatalogsClient(AsyncBaseCatalogsClient, AsyncCatalogsSearchClient):
         )
 
         # Get child catalogs for link generation
-        child_catalogs, _, _ = await database.get_sub_catalogs(
-            catalog_id=catalog_id,
-            limit=1000,
-            request=request,
-        )
-        child_catalog_ids: list[str] = (
-            [cast(str, c.get("id")) for c in child_catalogs] if child_catalogs else []
+        child_catalog_ids = await database.get_child_ids(
+            catalog_id=catalog_id, child_type="Catalog", request=request
         )
 
         # Generate links, then keep the stored ones
@@ -250,6 +245,14 @@ class CatalogsClient(AsyncBaseCatalogsClient, AsyncCatalogsSearchClient):
             if hasattr(catalog, "model_dump")
             else catalog,
         )
+
+        # Reject attempts to set parent_ids through the create endpoint
+        if "parent_ids" in catalog_dict:
+            raise HTTPException(
+                status_code=400,
+                detail="Cannot modify parent_ids through the create endpoint. "
+                "Use the create_sub_catalog endpoint to modify catalog hierarchy.",
+            )
 
         # Filter out inferred links before storing to avoid overwriting generated links
         if "links" in catalog_dict:
@@ -754,27 +757,12 @@ class CatalogsClient(AsyncBaseCatalogsClient, AsyncCatalogsSearchClient):
             raise NotFoundError(f"Parent catalog {catalog_id} not found") from e
 
         try:
-            # Mode B: Link existing catalog
-            # Try to find existing catalog
-            existing = await self.database.find_catalog(cat_id, request=request)
-
-            # Check for cycles before linking
-            # A cycle would be a circular dependency (e.g., A -> B -> C -> A)
-            if await self.database._check_cycle(cat_id, catalog_id, request=request):
-                raise HTTPException(
-                    status_code=400,
-                    detail=f"Cannot link catalog {cat_id} as child of {catalog_id}: would create a cycle",
-                )
-
-            # Link existing catalog - add parent_id if not already present
-            parent_ids = existing.get("parent_ids", [])
-            if not isinstance(parent_ids, list):
-                parent_ids = [parent_ids]
-            if catalog_id not in parent_ids:
-                parent_ids.append(catalog_id)
-            existing["parent_ids"] = parent_ids
-            await self.database.update_catalog(
-                cat_id, existing, refresh=True, request=request
+            # Mode B: Link existing catalog — raises NotFoundError if cat_id
+            # is not a catalog (handled as Mode A below), and 400 on cycles.
+            # The existence check, cycle check, and write run atomically
+            # under the shared parent_ids lock (#488)
+            existing = await self.database.link_sub_catalog(
+                catalog_id, cat_id, request=request
             )
 
             # Rewrite links before returning the response
@@ -850,17 +838,12 @@ class CatalogsClient(AsyncBaseCatalogsClient, AsyncCatalogsSearchClient):
             collection_dict["links"] = filter_links(collection_dict["links"])
 
         try:
-            # Try to find existing collection
-            existing = await self.database.find_collection(coll_id, request=request)
-            # Link existing collection - add parent_id if not already present (poly-hierarchy)
-            parent_ids = existing.get("parent_ids", [])
-            if not isinstance(parent_ids, list):
-                parent_ids = [parent_ids]
-            if catalog_id not in parent_ids:
-                parent_ids.append(catalog_id)
-            existing["parent_ids"] = parent_ids
-            await self.database.update_collection(
-                coll_id, existing, refresh=True, request=request
+            # Link existing collection - add parent_id if not already present
+            # (poly-hierarchy); raises NotFoundError (handled as Mode A below).
+            # The mutation runs under the shared parent_ids lock so a
+            # concurrent link/unlink cannot lose a membership (#488)
+            existing = await self.database.link_collection(
+                catalog_id, coll_id, request=request
             )
 
             # Rewrite links before returning the response
