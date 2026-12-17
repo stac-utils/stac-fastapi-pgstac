@@ -576,3 +576,49 @@ class ScopedItemLinks(BaseLinks):
     def link_collection(self) -> dict:
         """Create the `collection` link pointing to the scoped collection."""
         return self.scoped_collection_link(Relations.collection.value)
+
+
+@attr.s
+class ScopedItemCollectionLinks(BaseLinks):
+    """Create inferred links for an items page in a scoped catalog context.
+
+    Generates self, parent, collection and root links for
+    /catalogs/{catalogId}/collections/{collectionId}/items, so the
+    collection/parent links stay within the catalog instead of pointing at
+    the global /collections/{collectionId}.
+
+    Attributes:
+        catalog_id: The ID of the catalog (current context).
+        collection_id: The ID of the collection.
+    """
+
+    catalog_id: str = attr.ib()
+    collection_id: str = attr.ib()
+
+    def scoped_collection_link(self, rel: str) -> dict:
+        """Return a link to the collection in the scoped context."""
+        return {
+            "rel": rel,
+            "type": MimeTypes.json.value,
+            "href": self.resolve(
+                f"catalogs/{self.catalog_id}/collections/{self.collection_id}"
+            ),
+        }
+
+    def link_self(self) -> dict:
+        """Return the self link pointing to the scoped items endpoint."""
+        return {
+            "rel": Relations.self.value,
+            "type": MimeTypes.geojson.value,
+            "href": self.resolve(
+                f"catalogs/{self.catalog_id}/collections/{self.collection_id}/items"
+            ),
+        }
+
+    def link_parent(self) -> dict:
+        """Create the `parent` link pointing to the scoped collection."""
+        return self.scoped_collection_link(Relations.parent.value)
+
+    def link_collection(self) -> dict:
+        """Create the `collection` link pointing to the scoped collection."""
+        return self.scoped_collection_link(Relations.collection.value)

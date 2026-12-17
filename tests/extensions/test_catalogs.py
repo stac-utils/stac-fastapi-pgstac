@@ -3413,6 +3413,45 @@ async def test_catalog_collection_items_paging(app_client, load_test_data):
 
 
 @pytest.mark.asyncio
+async def test_catalog_collection_items_page_links(app_client, load_test_data):
+    """Items page links stay in the scoped catalog and are not duplicated."""
+    catalog = await create_catalog(app_client, "items-links-catalog")
+    collection = await create_catalog_collection(
+        app_client, catalog["id"], "items-links-collection"
+    )
+    item = load_test_data("test2_item.json")
+    item["collection"] = collection["id"]
+    resp = await app_client.post(f"/collections/{collection['id']}/items", json=item)
+    assert resp.status_code == 201, resp.text
+
+    resp = await app_client.get(
+        f"/catalogs/{catalog['id']}/collections/{collection['id']}/items"
+    )
+    assert resp.status_code == 200, resp.text
+    links = resp.json()["links"]
+
+    # no rel appears twice
+    rels = [link["rel"] for link in links]
+    assert len(rels) == len(set(rels)), links
+
+    # collection and parent point at the scoped collection, self at the
+    # scoped items endpoint, and the items carry scoped links as well
+    scoped_collection = f"/catalogs/{catalog['id']}/collections/{collection['id']}"
+    by_rel = {link["rel"]: link["href"] for link in links}
+    assert by_rel["collection"].endswith(scoped_collection)
+    assert by_rel["parent"].endswith(scoped_collection)
+    assert by_rel["self"].endswith(f"{scoped_collection}/items")
+
+    for feature in resp.json()["features"]:
+        feature_rels = {link["rel"] for link in feature["links"]}
+        assert "self" in feature_rels
+        self_href = next(
+            link["href"] for link in feature["links"] if link["rel"] == "self"
+        )
+        assert f"{scoped_collection}/items/" in self_href
+
+
+@pytest.mark.asyncio
 async def test_catalog_keeps_stored_queryables_link(app_client):
     """A catalog keeps its stored queryables link, since none is generated for it."""
     queryables_rel = "http://www.opengis.net/def/rel/ogc/1.0/queryables"
