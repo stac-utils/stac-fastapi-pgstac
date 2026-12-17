@@ -604,6 +604,11 @@ class CoreCrudClient(AsyncBaseCoreClient):
         filter_expr = getattr(search_request, "filter_expr", None)
         if filter_expr is None:
             filter_expr = getattr(search_request, "filter", None)
+        if filter_expr is not None and getattr(search_request, "query", None) is not None:
+            raise HTTPException(
+                status_code=400,
+                detail="The 'query' and 'filter' parameters are mutually exclusive.",
+            )
         if filter_expr is not None:
             _parse_and_validate_filter(
                 filter_expr, getattr(search_request, "filter_lang", None)
@@ -739,6 +744,12 @@ def clean_search_args(  # noqa: C901
     **kwargs: Any,
 ) -> dict[str, Any]:
     """Clean up search arguments to match format expected by pgstac"""
+    if base_args.get("query") and filter_query:
+        raise HTTPException(
+            status_code=400,
+            detail="The 'query' and 'filter' parameters are mutually exclusive.",
+        )
+
     if filter_query:
         base_args["filter"], base_args["filter_lang"] = _parse_and_validate_filter(
             filter_query, filter_lang
