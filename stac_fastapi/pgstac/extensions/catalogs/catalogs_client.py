@@ -107,13 +107,8 @@ class CatalogsClient(AsyncBaseCatalogsClient, AsyncCatalogsSearchClient):
         )
 
         # Get child catalogs for link generation
-        child_catalogs, _, _ = await database.get_sub_catalogs(
-            catalog_id=catalog_id,
-            limit=1000,
-            request=request,
-        )
-        child_catalog_ids: list[str] = (
-            [cast(str, c.get("id")) for c in child_catalogs] if child_catalogs else []
+        child_catalog_ids = await database.get_child_ids(
+            catalog_id=catalog_id, child_type="Catalog", request=request
         )
 
         # Generate links, then keep the stored ones

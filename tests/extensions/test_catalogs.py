@@ -5,6 +5,7 @@ from unittest.mock import patch
 from urllib.parse import unquote
 
 import pytest
+from fastapi import Request
 from stac_fastapi.extensions.collection_search import CollectionSearchConformanceClasses
 from stac_fastapi.extensions.fields import FieldsConformanceClasses
 from stac_fastapi.extensions.filter import FilterConformanceClasses
@@ -694,6 +695,27 @@ async def test_catalog_child_links(app_client):
     child_hrefs = [link["href"] for link in child_links]
     for child_id in child_ids:
         assert any(child_id in href for href in child_hrefs)
+
+
+@pytest.mark.asyncio
+async def test_get_child_ids(app_client):
+    """Test that get_child_ids returns the sorted direct children of one type."""
+    await create_catalog(app_client, "ids-parent")
+    await create_catalog(app_client, "ids-other")
+    await create_sub_catalog(app_client, "ids-parent", "ids-sub-b")
+    await create_sub_catalog(app_client, "ids-other", "ids-sub-a")
+    await app_client.post("/catalogs/ids-parent/catalogs", json={"id": "ids-sub-a"})
+    await create_sub_catalog(app_client, "ids-sub-a", "ids-grandchild")
+    await create_catalog_collection(app_client, "ids-parent", "ids-collection")
+
+    get_child_ids = CatalogsDatabaseLogic().get_child_ids
+    request = Request({"type": "http", "app": app_client.app})
+    assert await get_child_ids("ids-parent", "Catalog", request) == [
+        "ids-sub-a",
+        "ids-sub-b",
+    ]
+    assert await get_child_ids("ids-parent", "Collection", request) == ["ids-collection"]
+    assert await get_child_ids("ids-parent", "Catalog", request, limit=1) == ["ids-sub-a"]
 
 
 @pytest.mark.asyncio
@@ -1649,7 +1671,7 @@ async def test_landing_page_includes_catalogs_link(app_client):
     catalogs_link = catalogs_links[0]
     assert catalogs_link["type"] == "application/json"
     assert catalogs_link["title"] == "Catalogs available for this API"
-    assert "/catalogs" in catalogs_link["href"]
+    assert catalogs_link["href"] == f"{str(app_client.base_url).rstrip('/')}/catalogs"
 
 
 @pytest.mark.asyncio
