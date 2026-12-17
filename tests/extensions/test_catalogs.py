@@ -2857,7 +2857,6 @@ async def test_catalog_search_empty_scope_validation_unit(monkeypatch):
     from unittest.mock import AsyncMock
 
     from fastapi import HTTPException
-
     from pydantic import ConfigDict, Field, ValidationError
 
     from stac_fastapi.pgstac.core import CoreCrudClient
