@@ -1649,7 +1649,7 @@ async def test_landing_page_includes_catalogs_link(app_client):
     catalogs_link = catalogs_links[0]
     assert catalogs_link["type"] == "application/json"
     assert catalogs_link["title"] == "Catalogs available for this API"
-    assert "/catalogs" in catalogs_link["href"]
+    assert catalogs_link["href"] == f"{str(app_client.base_url).rstrip('/')}/catalogs"
 
 
 @pytest.mark.asyncio
