@@ -226,6 +226,33 @@ async def test_patch_collection_invalid_id(app_client, load_test_collection: Col
     assert resp.status_code == 400
 
 
+async def test_patch_collection_invalid_document(
+    app_client, load_test_collection: Collection
+):
+    """Test patching a collection rejects a spec-invalid merged document."""
+    collection_id = load_test_collection["id"]
+
+    # Removing a required field must not be stored (#482)
+    resp = await app_client.patch(
+        f"/collections/{collection_id}",
+        json=[{"op": "remove", "path": "/extent"}],
+    )
+    assert resp.status_code == 422
+
+    # Same through the PartialCollection (merge) dialect
+    resp = await app_client.patch(
+        f"/collections/{collection_id}",
+        json={"license": None},
+    )
+    assert resp.status_code == 422
+
+    # The collection is untouched and still served
+    resp = await app_client.get(f"/collections/{collection_id}")
+    assert resp.status_code == 200
+    get_coll = Collection.model_validate(resp.json())
+    assert get_coll.extent is not None
+
+
 async def test_nocollections(
     app_client,
 ):

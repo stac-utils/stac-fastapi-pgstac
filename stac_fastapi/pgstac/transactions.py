@@ -9,6 +9,7 @@ import jsonpatch
 from buildpg import render
 from fastapi import HTTPException, Request
 from json_merge_patch import merge
+from pydantic import ValidationError
 from stac_fastapi.extensions.bulk_transactions import (
     AsyncBaseBulkTransactionsClient,
     BulkTransaction,
@@ -399,6 +400,14 @@ class TransactionsClient(AsyncBaseTransactionsClient, ClientValidateMixIn):
             col.pop("parent_ids", None)
 
         self._validate_collection(request, col, collection_id)
+
+        # The patch body is unconstrained, so the merged document must be
+        # re-validated — a patch can otherwise remove required fields like
+        # `extent` and store a spec-invalid collection (#482)
+        try:
+            Collection.model_validate(col)
+        except ValidationError as e:
+            raise HTTPException(status_code=422, detail=str(e)) from e
 
         async with request.app.state.get_connection(request, "w") as conn:
             await dbfunc(conn, "update_collection", col)
