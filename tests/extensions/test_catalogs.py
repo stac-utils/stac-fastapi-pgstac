@@ -1,5 +1,6 @@
 """Tests for the catalogs extension."""
 
+import asyncio
 import logging
 from unittest.mock import patch
 from urllib.parse import unquote
@@ -965,6 +966,55 @@ async def test_unlink_collection_from_catalog(app_client):
     assert not any(
         col.get("id") == "collection-for-unlink" for col in data["collections"]
     )
+
+
+@pytest.mark.asyncio
+async def test_concurrent_parent_ids_mutations(app_client, load_test_data):
+    """Concurrent link/unlink operations cannot lose memberships (#488).
+
+    parent_ids updates are read-modify-write: without the shared advisory
+    lock, two concurrent mutations read the same array and whichever write
+    lands last wins — the collection can be left orphaned or still linked.
+    """
+    await create_catalog(app_client, "race-parent-a")
+    await create_catalog(app_client, "race-parent-b")
+    collection = await create_catalog_collection(
+        app_client, "race-parent-a", "race-collection"
+    )
+    collection_id = collection["id"]
+
+    # Link to B and unlink from A concurrently; serialized under the lock,
+    # the result must be exactly ["race-parent-b"] in either order
+    resp_link, resp_unlink = await asyncio.gather(
+        app_client.post(
+            "/catalogs/race-parent-b/collections", json={"id": collection_id}
+        ),
+        app_client.delete(f"/catalogs/race-parent-a/collections/{collection_id}"),
+    )
+    assert resp_link.status_code == 200, resp_link.text
+    assert resp_unlink.status_code == 204, resp_unlink.text
+
+    resp = await app_client.get("/catalogs/race-parent-b/children")
+    assert [child["id"] for child in resp.json()["children"]] == [collection_id]
+    resp = await app_client.get("/catalogs/race-parent-a/children")
+    assert resp.json()["children"] == []
+
+    # Two concurrent links to different parents must both stick
+    await create_catalog(app_client, "race-parent-c")
+    resp_a, resp_c = await asyncio.gather(
+        app_client.post(
+            "/catalogs/race-parent-a/collections", json={"id": collection_id}
+        ),
+        app_client.post(
+            "/catalogs/race-parent-c/collections", json={"id": collection_id}
+        ),
+    )
+    assert resp_a.status_code == 200, resp_a.text
+    assert resp_c.status_code == 200, resp_c.text
+
+    for parent in ("race-parent-a", "race-parent-b", "race-parent-c"):
+        resp = await app_client.get(f"/catalogs/{parent}/children")
+        assert [child["id"] for child in resp.json()["children"]] == [collection_id]
 
 
 @pytest.mark.asyncio

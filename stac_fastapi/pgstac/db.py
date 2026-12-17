@@ -137,6 +137,18 @@ async def get_connection(
             yield conn
 
 
+# Advisory lock key serializing every `parent_ids` mutation — link, unlink,
+# catalog deletes, and the document updates that re-inject `parent_ids` — so
+# a concurrent operation cannot lose a membership or resurrect a dangling
+# reference (#488).
+PARENT_IDS_LOCK = "stac_fastapi.parent_ids"
+
+
+async def lock_parent_ids(conn: Connection) -> None:
+    """Serialize against every other `parent_ids` mutation (catalogs ext)."""
+    await conn.execute(f"SELECT pg_advisory_xact_lock(hashtext('{PARENT_IDS_LOCK}'));")
+
+
 async def dbfunc(conn: Connection, func: str, arg: str | dict | list):
     """Wrap PLPGSQL Functions.
 
