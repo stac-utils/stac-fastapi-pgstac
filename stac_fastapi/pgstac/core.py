@@ -16,6 +16,7 @@ from stac_fastapi.api.models import JSONResponse
 from stac_fastapi.types.core import AsyncBaseCoreClient, Relations
 from stac_fastapi.types.errors import InvalidQueryParameter, NotFoundError
 from stac_fastapi.types.requests import get_base_url
+from stac_fastapi.types.search import BaseSearchPostRequest
 from stac_fastapi.types.stac import (
     Collection,
     Collections,
@@ -551,6 +552,82 @@ class CoreCrudClient(AsyncBaseCoreClient):
 
         return item_collection
 
+    def _build_get_search_request(
+        self,
+        collections: list[str] | None = None,
+        ids: list[str] | None = None,
+        bbox: BBox | None = None,
+        intersects: str | None = None,
+        datetime: str | None = None,
+        limit: int | None = None,
+        # Extensions
+        query: str | None = None,
+        fields: list[str] | None = None,
+        sortby: str | None = None,
+        filter_expr: str | None = None,
+        filter_lang: str | None = None,
+        token: str | None = None,
+        **kwargs: Any,
+    ) -> PgstacSearch:
+        """Parse, clean, and validate GET /search parameters into PgstacSearch."""
+        base_args = {
+            "collections": collections,
+            "ids": ids,
+            "bbox": bbox,
+            "limit": limit,
+            "token": token,
+            "query": json.loads(unquote_plus(query)) if query else query,
+        }
+
+        clean = self._clean_search_args(
+            base_args=base_args,
+            intersects=intersects,
+            datetime=datetime,
+            fields=fields,
+            sortby=sortby,
+            filter_query=filter_expr,
+            filter_lang=filter_lang,
+            **kwargs,
+        )
+
+        try:
+            return self.pgstac_search_model(**clean)
+        except ValidationError as e:
+            raise HTTPException(
+                status_code=400, detail=f"Invalid parameters provided {e}"
+            ) from e
+
+    def _validate_post_search_request(
+        self,
+        search_request: BaseSearchPostRequest,
+    ) -> PgstacSearch:
+        """Validate a POST search payload without querying pgstac."""
+        filter_expr = getattr(search_request, "filter_expr", None)
+        if filter_expr is None:
+            filter_expr = getattr(search_request, "filter", None)
+        if filter_expr is not None and getattr(search_request, "query", None) is not None:
+            raise HTTPException(
+                status_code=400,
+                detail="The 'query' and 'filter' parameters are mutually exclusive.",
+            )
+        if filter_expr is not None:
+            _parse_and_validate_filter(
+                filter_expr, getattr(search_request, "filter_lang", None)
+            )
+
+        try:
+            if isinstance(search_request, self.pgstac_search_model):
+                return type(search_request).model_validate(
+                    search_request.model_dump(exclude_unset=True, by_alias=True)
+                )
+            return self.pgstac_search_model(
+                **search_request.model_dump(exclude_unset=True, by_alias=True)
+            )
+        except ValidationError as e:
+            raise HTTPException(
+                status_code=400, detail=f"Invalid parameters provided {e}"
+            ) from e
+
     async def get_search(  # type: ignore [override]
         self,
         request: Request,
@@ -576,33 +653,21 @@ class CoreCrudClient(AsyncBaseCoreClient):
         Returns:
             ItemCollection containing items which match the search criteria.
         """
-        # Parse request parameters
-        base_args = {
-            "collections": collections,
-            "ids": ids,
-            "bbox": bbox,
-            "limit": limit,
-            "token": token,
-            "query": json.loads(unquote_plus(query)) if query else query,
-        }
-
-        clean = self._clean_search_args(
-            base_args=base_args,
+        search_request = self._build_get_search_request(
+            collections=collections,
+            ids=ids,
+            bbox=bbox,
             intersects=intersects,
             datetime=datetime,
+            limit=limit,
+            query=query,
             fields=fields,
             sortby=sortby,
-            filter_query=filter_expr,
+            filter_expr=filter_expr,
             filter_lang=filter_lang,
+            token=token,
             **kwargs,
         )
-
-        try:
-            search_request = self.pgstac_search_model(**clean)
-        except ValidationError as e:
-            raise HTTPException(
-                status_code=400, detail=f"Invalid parameters provided {e}"
-            ) from e
 
         item_collection = await self._search_base(search_request, request=request)
 
@@ -646,6 +711,28 @@ class CoreCrudClient(AsyncBaseCoreClient):
         )
 
 
+def _parse_and_validate_filter(
+    filter_query: Any,
+    filter_lang: str | None = None,
+) -> tuple[Any, str | None]:
+    """Parse and validate a CQL2 filter expression, returning (cql2_json, filter_lang)."""
+    # `Expr` parses a bare word as a property reference,
+    # `validate()` rejects non-boolean filters before they reach pgstac
+    try:
+        if filter_lang == "cql2-text":
+            expr = Expr(filter_query)
+            expr.validate()
+            return expr.to_json(), "cql2-json"
+        parsed = (
+            json.loads(filter_query) if isinstance(filter_query, str) else filter_query
+        )
+        Expr(parsed).validate()
+        return parsed, filter_lang
+    # cql2 raises a bare Exception on parse errors
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=f"Invalid filter: {e}") from e
+
+
 def clean_search_args(  # noqa: C901
     base_args: dict[str, Any],
     intersects: str | None = None,
@@ -658,22 +745,16 @@ def clean_search_args(  # noqa: C901
     **kwargs: Any,
 ) -> dict[str, Any]:
     """Clean up search arguments to match format expected by pgstac"""
+    if base_args.get("query") and filter_query:
+        raise HTTPException(
+            status_code=400,
+            detail="The 'query' and 'filter' parameters are mutually exclusive.",
+        )
+
     if filter_query:
-        # `Expr` parses a bare word as a property reference,
-        # `validate()` rejects non-boolean filters before they reach pgstac
-        try:
-            if filter_lang == "cql2-text":
-                expr = Expr(filter_query)
-                expr.validate()
-                base_args["filter"] = expr.to_json()
-                base_args["filter_lang"] = "cql2-json"
-            else:
-                base_args["filter"] = json.loads(filter_query)
-                Expr(base_args["filter"]).validate()
-                base_args["filter_lang"] = filter_lang
-        # cql2 raises a bare Exception on parse errors
-        except Exception as e:
-            raise HTTPException(status_code=400, detail=f"Invalid filter: {e}") from e
+        base_args["filter"], base_args["filter_lang"] = _parse_and_validate_filter(
+            filter_query, filter_lang
+        )
 
     if datetime:
         base_args["datetime"] = datetime

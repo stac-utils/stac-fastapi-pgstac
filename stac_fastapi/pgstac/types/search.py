@@ -32,3 +32,20 @@ class PgstacSearch(BaseSearchPostRequest):
         if fields and fields.include and fields.exclude:
             fields.exclude = clean_exclude_set(fields.exclude, fields.include)
         return self
+
+    @model_validator(mode="after")
+    def validate_query_and_filter_exclusive(self):
+        """The `query` and `filter` parameters are mutually exclusive.
+
+        `validate_query_uses_cql` only fires when `query` was validated before
+        `filter_lang`, which depends on field declaration order in the
+        composed request model.
+        """
+        if (
+            getattr(self, "query", None) is not None
+            and getattr(self, "filter_expr", None) is not None
+        ):
+            raise ValueError(
+                "The 'query' and 'filter' parameters are mutually exclusive."
+            )
+        return self
