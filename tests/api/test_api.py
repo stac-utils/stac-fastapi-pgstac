@@ -711,6 +711,8 @@ def test_clean_search_args_positional_arguments():
         {"filter": "notapredicate", "filter-lang": "cql2-text"},
         {"filter": "{not json", "filter-lang": "cql2-json"},
         {"filter": '{"property": "title"}', "filter-lang": "cql2-json"},
+        {"filter": "(collection IN ('a','b')) AND (this)", "filter-lang": "cql2-text"},
+        {"filter": '{"op": "and", "args": []}', "filter-lang": "cql2-json"},
     ],
 )
 async def test_get_invalid_filter(app_client, path, params):
