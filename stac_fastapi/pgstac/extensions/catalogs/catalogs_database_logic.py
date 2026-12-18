@@ -8,7 +8,7 @@ from buildpg import render
 from fastapi import HTTPException
 from stac_fastapi.types.errors import NotFoundError
 
-from stac_fastapi.pgstac.db import dbfunc, lock_parent_ids
+from stac_fastapi.pgstac.db import PARENT_IDS, dbfunc, lock_parent_ids
 
 logger = logging.getLogger(__name__)
 
@@ -206,7 +206,7 @@ class CatalogsDatabaseLogic:
         try:
             # Get the parent catalog
             parent = await self.find_catalog(parent_id, request=request)
-            parent_ids = parent.get("parent_ids", [])
+            parent_ids = parent.get(PARENT_IDS, [])
 
             # If parent has catalog_id as a parent, it's a cycle
             if catalog_id in parent_ids:
@@ -290,8 +290,8 @@ class CatalogsDatabaseLogic:
                     raise NotFoundError(f"Catalog {catalog_id} not found")
 
                 # Only preserve parent_ids if not explicitly provided in the update
-                if "parent_ids" not in catalog:
-                    catalog["parent_ids"] = existing.get("parent_ids", [])
+                if PARENT_IDS not in catalog:
+                    catalog[PARENT_IDS] = existing.get(PARENT_IDS, [])
 
                 # Merge with existing data
                 catalog["id"] = catalog_id
@@ -396,7 +396,7 @@ class CatalogsDatabaseLogic:
 
                 children_filter: dict[str, Any] = {
                     "op": "a_contains",
-                    "args": [{"property": "parent_ids"}, catalog_id],
+                    "args": [{"property": PARENT_IDS}, catalog_id],
                 }
                 if child_type:
                     children_filter = {
@@ -475,7 +475,7 @@ class CatalogsDatabaseLogic:
                     {"op": "=", "args": [{"property": "type"}, "Collection"]},
                     {
                         "op": "a_contains",
-                        "args": [{"property": "parent_ids"}, catalog_id],
+                        "args": [{"property": PARENT_IDS}, catalog_id],
                     },
                 ]
                 search_query: dict[str, Any] = {
@@ -559,7 +559,7 @@ class CatalogsDatabaseLogic:
                             {"op": "=", "args": [{"property": "type"}, "Catalog"]},
                             {
                                 "op": "a_contains",
-                                "args": [{"property": "parent_ids"}, catalog_id],
+                                "args": [{"property": PARENT_IDS}, catalog_id],
                             },
                         ],
                     },
@@ -802,7 +802,7 @@ class CatalogsDatabaseLogic:
                 existing = await conn.fetchval(q, *p)
                 if existing is None:
                     raise NotFoundError(f"Collection {collection_id} not found")
-                parent_ids = existing.get("parent_ids", [])
+                parent_ids = existing.get(PARENT_IDS, [])
                 if not isinstance(parent_ids, list):
                     parent_ids = [parent_ids]
                 # ... and the collection must be a member of the catalog
@@ -813,7 +813,7 @@ class CatalogsDatabaseLogic:
 
                 # 2. Re-inject parent_ids and ensure IDs match
                 collection["id"] = collection_id
-                collection["parent_ids"] = parent_ids
+                collection[PARENT_IDS] = parent_ids
 
                 # 3. Execute the standard pgSTAC update function
                 await dbfunc(conn, "update_collection", collection)
@@ -865,7 +865,7 @@ class CatalogsDatabaseLogic:
             raise NotFoundError(f"Collection {collection_id} not found")
 
         # Verify collection is linked to this catalog
-        parent_ids = collection.get("parent_ids", [])
+        parent_ids = collection.get(PARENT_IDS, [])
         if catalog_id not in parent_ids:
             raise NotFoundError(
                 f"Collection {collection_id} not found in catalog {catalog_id}"
@@ -940,10 +940,10 @@ class CatalogsDatabaseLogic:
             if doc is None or (expected_type and doc.get("type") != expected_type):
                 raise NotFoundError(f"{kind} {child_id} not found")
 
-            parent_ids = doc.get("parent_ids", [])
+            parent_ids = doc.get(PARENT_IDS, [])
             if not isinstance(parent_ids, list):
                 parent_ids = [parent_ids]
-            doc["parent_ids"] = mutate(parent_ids)
+            doc[PARENT_IDS] = mutate(parent_ids)
             await dbfunc(conn, "update_collection", doc)
         return doc
 
@@ -1021,10 +1021,10 @@ class CatalogsDatabaseLogic:
                     status_code=400,
                     detail=f"Cannot link catalog {sub_catalog_id} as child of {catalog_id}: would create a cycle",
                 )
-            parent_ids = doc.get("parent_ids", [])
+            parent_ids = doc.get(PARENT_IDS, [])
             if not isinstance(parent_ids, list):
                 parent_ids = [parent_ids]
-            doc["parent_ids"] = _add(parent_ids)
+            doc[PARENT_IDS] = _add(parent_ids)
             await dbfunc(conn, "update_collection", doc)
         return doc
 

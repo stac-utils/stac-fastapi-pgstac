@@ -18,6 +18,8 @@ from stac_fastapi.types.errors import (
 
 from stac_fastapi.pgstac.config import PostgresSettings
 
+PARENT_IDS = "parent_ids"
+
 
 async def con_init(conn):
     """Set JSON/JSONB codecs (stdlib encoder, pydantic-core decoder)."""
