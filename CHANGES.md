@@ -1,5 +1,27 @@
 # Changelog
 
+## [7.5.0](https://github.com/stac-utils/stac-fastapi-pgstac/compare/7.4.3...7.5.0) (2026-12-18)
+
+
+### Features
+
+* allow passing extra asyncpg pool kwargs to connect_to_db ([#468](https://github.com/stac-utils/stac-fastapi-pgstac/issues/468)) ([ca6e418](https://github.com/stac-utils/stac-fastapi-pgstac/commit/ca6e418e51f0c17c288faf6e571caf08acb4c34f))
+
+
+### Bug Fixes
+
+* **catalogs:** no double slash in the landing page catalogs link ([#506](https://github.com/stac-utils/stac-fastapi-pgstac/issues/506)) ([3461d7e](https://github.com/stac-utils/stac-fastapi-pgstac/commit/3461d7ee97c53307f5ab54da65c827ab266a4766))
+* **catalogs:** reject parent_ids on global write routes ([#484](https://github.com/stac-utils/stac-fastapi-pgstac/issues/484)) ([#497](https://github.com/stac-utils/stac-fastapi-pgstac/issues/497)) ([c53d69b](https://github.com/stac-utils/stac-fastapi-pgstac/commit/c53d69b91d692da7ef10a110e6544b0313b0f118))
+* **catalogs:** scope and deduplicate items page links ([#502](https://github.com/stac-utils/stac-fastapi-pgstac/issues/502)) ([6024daf](https://github.com/stac-utils/stac-fastapi-pgstac/commit/6024daf50ad9684c632217098c38272c13f24e10))
+* **catalogs:** serialize parent_ids mutations under an advisory lock ([#488](https://github.com/stac-utils/stac-fastapi-pgstac/issues/488)) ([#500](https://github.com/stac-utils/stac-fastapi-pgstac/issues/500)) ([5158467](https://github.com/stac-utils/stac-fastapi-pgstac/commit/5158467c458d03d327ceaf464f6d41e70b3cbb18))
+* **catalogs:** unlink children when deleting a catalog ([#494](https://github.com/stac-utils/stac-fastapi-pgstac/issues/494)) ([0a61faf](https://github.com/stac-utils/stac-fastapi-pgstac/commit/0a61faf52a7b4c77d3eaa499bc453fcee3aef641))
+* validate the merged document in PATCH /collections/{id} ([#482](https://github.com/stac-utils/stac-fastapi-pgstac/issues/482)) ([#501](https://github.com/stac-utils/stac-fastapi-pgstac/issues/501)) ([0e5d32b](https://github.com/stac-utils/stac-fastapi-pgstac/commit/0e5d32bb892839e334eac6f4e54a594fa30fbceb))
+
+
+### Performance Improvements
+
+* **catalogs:** read only ids for a catalog's child links ([#507](https://github.com/stac-utils/stac-fastapi-pgstac/issues/507)) ([13f5079](https://github.com/stac-utils/stac-fastapi-pgstac/commit/13f507909ba770aec2d0c6f791262320cb22ee83))
+
 ## [7.4.3](https://github.com/stac-utils/stac-fastapi-pgstac/compare/7.4.2...7.4.3) (2026-12-14)
 
 
