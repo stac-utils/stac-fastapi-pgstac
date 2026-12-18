@@ -36,7 +36,7 @@ from stac_fastapi.pgstac.models.links import (
     SearchLinks,
 )
 from stac_fastapi.pgstac.types.search import PgstacSearch
-from stac_fastapi.pgstac.utils import filter_fields
+from stac_fastapi.pgstac.utils import filter_fields, replace_boolean_literals
 
 NumType = float | int
 
@@ -311,6 +311,13 @@ class CoreCrudClient(AsyncBaseCoreClient):
 
         search_request.conf = search_request.conf or {}
         search_request.conf["nohydrate"] = settings.use_api_hydrate
+
+        # same as in `clean_search_args`, for `POST /search` which skips it
+        if (filter_expr := getattr(search_request, "filter_expr", None)) is not None:
+            # `filter_expr` is added to the model by the filter extension
+            search_request.filter_expr = replace_boolean_literals(  # type: ignore [attr-defined]
+                filter_expr
+            )
 
         search_request_json = search_request.model_dump_json(
             exclude_none=True, by_alias=True
@@ -674,6 +681,9 @@ def clean_search_args(  # noqa: C901
         # cql2 raises a bare Exception on parse errors
         except Exception as e:
             raise HTTPException(status_code=400, detail=f"Invalid filter: {e}") from e
+
+        # a boolean literal (`true`, `false`) is valid CQL2 but pgstac can't use it
+        base_args["filter"] = replace_boolean_literals(base_args["filter"])
 
     if datetime:
         base_args["datetime"] = datetime

@@ -137,3 +137,32 @@ def filter_fields(  # noqa: C901
     exclude_fields(clean_item, exclude)
 
     return cast(Item, clean_item)
+
+
+_LOGICAL_OPERATORS = frozenset({"and", "or", "not"})
+
+
+def replace_boolean_literals(node: Any) -> Any:
+    """Replace CQL2 boolean literals with an equivalent comparison.
+
+    pgstac renders a boolean literal as the text `'true'` / `'false'`, which
+    Postgres rejects as an argument of `AND`, `OR` or `NOT`. A comparison such as
+    `1 = 1` is rendered as a real SQL boolean, so `true` becomes `1 = 1` and
+    `false` becomes `1 = 0`.
+
+    Only literals in boolean position are replaced, that is the filter itself
+    and the arguments of `and`, `or` and `not`. A boolean used as a value,
+    like `{"op": "=", "args": [{"property": "flag"}, true]}`, is left alone.
+    The input is not modified.
+    """
+    if node is True:
+        return {"op": "=", "args": [1, 1]}
+    if node is False:
+        return {"op": "=", "args": [1, 0]}
+    if (
+        isinstance(node, dict)
+        and str(node.get("op")).lower() in _LOGICAL_OPERATORS
+        and isinstance(node.get("args"), list)
+    ):
+        return {**node, "args": [replace_boolean_literals(a) for a in node["args"]]}
+    return node
