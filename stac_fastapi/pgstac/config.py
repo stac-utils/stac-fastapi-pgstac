@@ -73,6 +73,13 @@ class PostgresSettings(BaseSettings):
     db_max_queries: int = 50000
     db_max_inactive_conn_lifetime: float = 300
 
+    update_collection_extent: bool = False
+    """
+    When UPDATE_COLLECTION_EXTENT=TRUE, pooled connections run with
+    `pgstac.update_collection_extent` on: item writes recompute the owning
+    collection's spatial/temporal extent from its items.
+    """
+
     server_settings: ServerSettings = ServerSettings()
 
     model_config = {"env_file": ".env", "extra": "ignore"}

@@ -1929,3 +1929,52 @@ async def test_item_asset_change_two(app_client_no_ext, load_test_data):
         # pgstac >= 0.10 versions base items at ingest: items are not
         # retro-hydrated when item_assets changes afterwards
         assert list(resp.json()["features"][0]["assets"]) == ["red"]
+
+
+async def test_update_collection_extent(api_client, pgstac, load_test_data):
+    """UPDATE_COLLECTION_EXTENT makes item writes recompute collection extent."""
+    from httpx import ASGITransport
+
+    from stac_fastapi.pgstac.config import PostgresSettings
+    from stac_fastapi.pgstac.db import close_db_connection, connect_to_db
+
+    app = api_client.app
+    await connect_to_db(
+        app,
+        postgres_settings=PostgresSettings(
+            pguser=pgstac.user,
+            pgpassword=pgstac.password,
+            pghost=pgstac.host,
+            pgport=pgstac.port,
+            pgdatabase=pgstac.dbname,
+            update_collection_extent=True,
+        ),
+        add_write_connection_pool=True,
+    )
+    try:
+        base_url = urljoin("http://test", app.state.router_prefix)
+        async with AsyncClient(
+            transport=ASGITransport(app=app), base_url=base_url
+        ) as client:
+            coll = load_test_data("test_collection.json")
+            item = load_test_data("test_item.json")
+
+            resp = await client.post("/collections", json=coll)
+            assert resp.status_code == 201
+            resp = await client.post(f"/collections/{coll['id']}/items", json=item)
+            assert resp.status_code == 201
+
+            resp = await client.get(f"/collections/{coll['id']}")
+            assert resp.status_code == 200
+            extent = resp.json()["extent"]
+
+            # Stored extent was global; pgstac recomputed it from the item's
+            # geometry (st_extent, not the declared bbox field)
+            coords = item["geometry"]["coordinates"]
+            xs = [p[0] for ring in coords for p in ring]
+            ys = [p[1] for ring in coords for p in ring]
+            assert extent["spatial"]["bbox"] == [[min(xs), min(ys), max(xs), max(ys)]]
+            interval = extent["temporal"]["interval"][0]
+            assert interval[0].startswith("2020-02-12")
+    finally:
+        await close_db_connection(app)

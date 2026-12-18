@@ -51,13 +51,17 @@ async def _create_pool(
     """
     pool_kwargs = pool_kwargs or {}
 
+    server_settings = settings.server_settings.model_dump()
+    if settings.update_collection_extent:
+        server_settings["pgstac.update_collection_extent"] = "true"
+
     kwargs: dict[str, Any] = {
         "min_size": settings.db_min_conn_size,
         "max_size": settings.db_max_conn_size,
         "max_queries": settings.db_max_queries,
         "max_inactive_connection_lifetime": settings.db_max_inactive_conn_lifetime,
         "init": con_init,
-        "server_settings": settings.server_settings.model_dump(),
+        "server_settings": server_settings,
         **pool_kwargs,
     }
     return await asyncpg.create_pool(settings.connection_string, **kwargs)
