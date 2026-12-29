@@ -41,6 +41,25 @@ from stac_fastapi.pgstac.utils import filter_fields
 NumType = float | int
 
 
+def with_queryables_link(
+    links: list[dict[str, Any]], base_url: str, collection_id: str
+) -> list[dict[str, Any]]:
+    """Return the links of a collection with the generated `queryables` link.
+
+    A stored `queryables` link is dropped: it can come from an earlier response that
+    a client sent back, and would otherwise be repeated on every GET -> PUT round trip.
+    """
+    return [
+        *(link for link in links if link["rel"] != Relations.queryables.value),
+        {
+            "rel": Relations.queryables.value,
+            "type": MimeTypes.jsonschema.value,
+            "title": "Queryables",
+            "href": urljoin(base_url, f"collections/{collection_id}/queryables"),
+        },
+    ]
+
+
 @attr.s
 class CoreCrudClient(AsyncBaseCoreClient):
     """Client for core endpoints defined by stac."""
@@ -176,15 +195,8 @@ class CoreCrudClient(AsyncBaseCoreClient):
             if self.extension_is_enabled("FilterExtension") or self.extension_is_enabled(
                 "ItemCollectionFilterExtension"
             ):
-                collection["links"].append(
-                    {
-                        "rel": Relations.queryables.value,
-                        "type": MimeTypes.jsonschema.value,
-                        "title": "Queryables",
-                        "href": urljoin(
-                            base_url, f"collections/{collection['id']}/queryables"
-                        ),
-                    }
+                collection["links"] = with_queryables_link(
+                    collection["links"], base_url, collection["id"]
                 )
 
             # Remove internal metadata
@@ -248,14 +260,8 @@ class CoreCrudClient(AsyncBaseCoreClient):
         if self.extension_is_enabled("FilterExtension") or self.extension_is_enabled(
             "ItemCollectionFilterExtension"
         ):
-            base_url = get_base_url(request)
-            collection["links"].append(
-                {
-                    "rel": Relations.queryables.value,
-                    "type": MimeTypes.jsonschema.value,
-                    "title": "Queryables",
-                    "href": urljoin(base_url, f"collections/{collection_id}/queryables"),
-                }
+            collection["links"] = with_queryables_link(
+                collection["links"], get_base_url(request), collection_id
             )
 
         # Remove internal metadata

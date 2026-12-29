@@ -427,6 +427,27 @@ async def test_get_collections_queryables_links(app_client, load_test_collection
 
 
 @pytest.mark.asyncio
+async def test_queryables_link_not_repeated_after_round_trip(
+    app_client, load_test_collection
+):
+    """Sending a response back with PUT must not add another queryables link."""
+    url = f"/collections/{load_test_collection['id']}"
+
+    for _ in range(2):
+        collection = (await app_client.get(url)).json()
+        resp = await app_client.put(url, json=collection)
+        assert resp.status_code == 200, resp.text
+
+    in_list = (await app_client.get("/collections")).json()["collections"][0]
+    for collection in [(await app_client.get(url)).json(), in_list]:
+        queryables = [
+            link["href"] for link in collection["links"] if "queryables" in link["rel"]
+        ]
+        assert len(queryables) == 1
+        assert queryables[0].endswith(f"{url}/queryables")
+
+
+@pytest.mark.asyncio
 async def test_get_collections_search(
     app_client, load_test_collection, load_test2_collection
 ):
